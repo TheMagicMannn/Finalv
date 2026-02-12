@@ -14,8 +14,8 @@ import { slippageProtector } from "./utils/slippageProtector";
 import { AaveV3FlashloanStrategy } from "./strategies/aaveV3Flashloan";
 import { BalancerFlashloanStrategy } from "./strategies/balancerFlashloan";
 import { StableVolatileArbitrageStrategy } from "./strategies/stableVolatileArbitrage";
-import { RPC_URLS, CONTRACT_ADDRESS, PROFIT_CONFIG, TELEGRAM_CONFIG, TOKENS } from "./config/constants";
-import { ArbitrageOpportunity, Pool, DEXType } from "./types";
+import { RPC_URLS, CONTRACT_ADDRESS, PROFIT_CONFIG, TELEGRAM_CONFIG } from "./config/constants";
+import { ArbitrageOpportunity } from "./types";
 import { poolRegistry } from "./pools/registry";
 
 // Configuration
