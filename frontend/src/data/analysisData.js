@@ -255,17 +255,14 @@ export const todoList = [
     ],
   },
   {
-    phase: "Phase 5: MEV & Monitoring",
+    phase: "Phase 5: Monitoring & Optimization",
     priority: "medium",
     items: [
-      { task: "Implement dynamic gas pricing (EIP-1559 priority fees based on urgency)", done: false },
-      { task: "Add profit-taking: auto-withdraw profits above threshold to cold wallet", done: false },
       { task: "Set up Telegram bot with proper bot token and chat ID", done: false },
       { task: "Add performance dashboard (success rate, avg profit, gas costs, P&L tracking)", done: false },
       { task: "Implement backtest engine with historical block replay", done: false },
       { task: "Add strategy-specific profit tracking and auto-disabling of unprofitable strategies", done: false },
       { task: "Implement circuit breaker: pause bot if consecutive failures exceed threshold", done: false },
-      { task: "Clean up unused files (~15 .bak/.old files, ~70 test scripts)", done: false },
     ],
   },
 ];
