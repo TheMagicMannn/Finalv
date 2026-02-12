@@ -8,6 +8,7 @@
     "start": "ts-node src/index.ts",
     "start:production": "ts-node src/productionBot.ts",
     "start:v2": "ts-node src/productionBotV2.ts",
+    "start:v3": "ts-node src/productionBotV3.ts",
     "deploy": "npx hardhat run scripts/deploy.ts --network base",
     "test": "jest",
     "lint": "eslint src/**/*.ts"
