@@ -11,7 +11,7 @@ export const botOverview = {
   strategyCount: 4,
   poolsDiscovered: 212,
   tokenCount: 14,
-  status: "Pre-Production",
+  status: "Phase 1 Complete",
   repo: "https://github.com/kylescloud/Supergay/tree/SupergayV2",
 };
 
