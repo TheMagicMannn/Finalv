@@ -21,7 +21,7 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 | Fix wrong token addresses | ✅ Complete | `bot/src/config/constants.ts` |
 | Move API keys to .env | ✅ Complete | `bot/.env.example` |
 
-### Phase 2: Gas, Slippage & Simulation ✅
+### Phase 2: Gas, Slippage & Multi-hop ✅
 
 | Task | Status | File(s) |
 |------|--------|---------|
@@ -29,6 +29,37 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 | Multi-hop swap support | ✅ Complete | `bot/src/core/arbitragePathGenerator.ts` |
 | Slippage protection | ✅ Complete | `bot/src/utils/slippageProtector.ts` |
 | Transaction simulation | ✅ Complete | `bot/src/utils/transactionSimulator.ts` |
+| Real pool discovery (no mock data) | ✅ Complete | `bot/src/pools/discovery.ts`, `bot/src/pools/registry.ts` |
+
+## Bot Code Files (18 TypeScript Files, ~4900 LOC)
+
+```
+bot/src/
+├── config/
+│   └── constants.ts          # All configuration (env-based)
+├── core/
+│   ├── graph.ts              # Bellman-Ford (fixed predecessors)
+│   ├── arbitragePathGenerator.ts  # Multi-hop paths
+│   └── flashLoanOptimizer.ts # Optimal loan calculation
+├── pools/
+│   ├── discovery.ts          # Real factory queries (V2 & V3)
+│   ├── registry.ts           # Pool caching & persistence
+│   └── index.ts              # Module exports
+├── strategies/
+│   ├── aaveV2Flashloan.ts
+│   ├── aaveV3Flashloan.ts
+│   ├── balancerFlashloan.ts
+│   └── stableVolatileArbitrage.ts
+├── utils/
+│   ├── priceOracle.ts        # Chainlink feeds
+│   ├── gasEstimator.ts       # eth_estimateGas
+│   ├── slippageProtector.ts  # Slippage validation
+│   └── transactionSimulator.ts # eth_call dry-runs
+├── types/
+│   └── index.ts              # TypeScript definitions
+├── index.ts                  # CLI entry point
+└── productionBot.ts          # Production scanner
+```
 
 ## Upcoming Tasks
 
@@ -36,33 +67,26 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 
 - [ ] Implement real Uniswap V4 rate calculation
 - [ ] Replace Curve approximation with Newton-Raphson solver
-- [ ] Add V3 tick-crossing simulation for large trades
-- [ ] Implement eth_call simulation validation
-
-### Phase 4: Pool & Data Quality (High Priority)
-
 - [ ] Fix BaseSwap factory duplication
 - [ ] Populate CURVE_POOLS with real addresses
 - [ ] Add minimum liquidity filter ($10k TVL)
-- [ ] Implement real-time pool state refresh
-- [ ] Add pool staleness checks
 
-### Phase 5: Execution & MEV (High Priority)
+### Phase 4: Pool & Execution (High Priority)
 
+- [ ] Real-time pool state refresh via WebSocket
+- [ ] Pool staleness checks
 - [ ] Enable auto-execution with safety guards
-- [ ] Implement Flashbots/private mempool submission
-- [ ] Add transaction nonce management
-- [ ] Implement dynamic EIP-1559 gas pricing
-- [ ] Add profit auto-withdrawal
+- [ ] Flashbots/private mempool submission
+- [ ] Transaction nonce management
 
-### Phase 6: Monitoring & Optimization (Medium Priority)
+### Phase 5: MEV & Monitoring (Medium Priority)
 
-- [ ] Set up Telegram bot integration
-- [ ] Add performance dashboard
-- [ ] Implement backtest engine
-- [ ] Add strategy-specific profit tracking
-- [ ] Implement circuit breaker
-- [ ] Clean up unused files
+- [ ] Dynamic EIP-1559 gas pricing
+- [ ] Profit auto-withdrawal
+- [ ] Telegram bot integration
+- [ ] Performance dashboard
+- [ ] Backtesting engine
+- [ ] Circuit breaker
 
 ## Tech Stack
 
@@ -77,28 +101,15 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 - **Components**: Shadcn/UI
 - **Animations**: Framer Motion
 
-## Key Files Reference
+## Key Features
 
-### Bot Core
-- `bot/src/core/graph.ts` - Bellman-Ford algorithm
-- `bot/src/core/arbitragePathGenerator.ts` - Multi-hop paths
-- `bot/src/core/flashLoanOptimizer.ts` - Loan optimization
-
-### Strategies
-- `bot/src/strategies/aaveV3Flashloan.ts`
-- `bot/src/strategies/balancerFlashloan.ts`
-- `bot/src/strategies/stableVolatileArbitrage.ts`
-
-### Utilities
-- `bot/src/utils/priceOracle.ts` - Chainlink prices
-- `bot/src/utils/gasEstimator.ts` - Dynamic gas
-- `bot/src/utils/slippageProtector.ts` - Slippage checks
-- `bot/src/utils/transactionSimulator.ts` - eth_call simulation
-
-### Configuration
-- `bot/src/config/constants.ts` - All constants
-- `bot/.env.example` - Environment template
-- `bot/contracts/Arbitrage.sol` - Flash loan contract
+- **Real Pool Discovery**: Queries DEX factory contracts on-chain (no mock data)
+- **Chainlink Price Oracle**: Live ETH/BTC/USDC prices
+- **Dynamic Gas Estimation**: Uses eth_estimateGas
+- **Slippage Protection**: Per-swap slippage calculation
+- **Transaction Simulation**: eth_call before execution
+- **Multi-hop Arbitrage**: A → B → C triangular paths
+- **Pool Caching**: JSON-based persistence with refresh
 
 ## Deployment Checklist
 
@@ -115,8 +126,9 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 
 ### December 2024
 - **Phase 1 Complete**: Fixed Bellman-Ford, integrated Chainlink, secured credentials
-- **Phase 2 Complete**: Added gas estimation, multi-hop support, slippage protection, tx simulation
-- **Bot Codebase**: Complete bot code files created with all Phase 1 & 2 features
+- **Phase 2 Complete**: Gas estimation, multi-hop, slippage, simulation
+- **Pool Discovery**: Removed ALL mock data, implemented real factory queries
+- **Pool Registry**: Added caching with JSON persistence
 
 ## Notes
 
@@ -124,3 +136,4 @@ A comprehensive DeFi flash loan arbitrage bot for Base Chain with a supporting a
 - Always test on testnet before mainnet
 - Monitor gas prices - high gas can eliminate profits
 - Keep RPC rate limits in mind for production scanning
+- Pool discovery queries known tokens against DEX factories
