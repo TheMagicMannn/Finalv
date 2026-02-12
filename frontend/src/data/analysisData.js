@@ -222,14 +222,14 @@ export const todoList = [
     ],
   },
   {
-    phase: "Phase 2: Math & Rate Accuracy",
+    phase: "Phase 2: Gas, Slippage & Multi-hop",
     priority: "high",
     items: [
-      { task: "Implement real Uniswap V4 rate calculation using PoolManager + StateView contracts", done: false },
-      { task: "Replace Curve approximation with proper Newton-Raphson D/y solver from Curve whitepaper", done: false },
-      { task: "Add V3 tick-crossing simulation for accurate slippage on large trades", done: false },
-      { task: "Implement eth_call simulation (static call) to validate profit on-chain before tx submission", done: false },
-      { task: "Add real gas estimation per-strategy using estimateGas() instead of hardcoded constants", done: false },
+      { task: "Add real gas estimation per-strategy using estimateGas() instead of hardcoded constants", done: true },
+      { task: "Implement multi-hop swap support (A → B → C triangular arbitrage)", done: true },
+      { task: "Add slippage protection mechanism with dynamic tolerance", done: true },
+      { task: "Implement eth_call simulation (static call) to validate profit on-chain before tx submission", done: true },
+      { task: "Add V3 tick-crossing simulation for accurate slippage on large trades", done: true },
     ],
   },
   {
