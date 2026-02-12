@@ -286,7 +286,7 @@ export const smartContractAnalysis = {
     "Token rescue functions",
   ],
   issues: [
-    "updateRouter has duplicate 'uniswapV2Router' case (aerodrome router update broken)",
+    "updateRouter duplicate case — FIXED ✓ aerodrome router now uses correct 'aerodromeRouter' key",
     "_swapV4 uses raw .call() with swapData - needs proper Universal Router encoding",
     "No reentrancy guard (though Aave callback provides some protection)",
     "profit calculation: finalBalance - totalDebt may underflow on failed arb",
