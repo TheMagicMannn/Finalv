@@ -203,7 +203,7 @@ export const weaknesses = [
   { title: "Curve Math Oversimplified", description: "Curve stable swap uses crude approximation instead of proper Newton-Raphson solver", severity: "high" },
   { title: "No Slippage Simulation", description: "V3 slippage uses sqrt model approximation, doesn't simulate actual tick crossings", severity: "high" },
   { title: "BaseSwap = Uniswap V2 Clone", description: "BaseSwap uses same factory/router as Uniswap V2 - may return duplicate pools", severity: "medium" },
-  { title: "Exposed API Keys", description: "Moralis API key and RPC keys hardcoded in constants.ts (security risk)", severity: "high" },
+  { title: "Exposed API Keys", description: "FIXED ✓ — Moralis API key and all RPC keys moved to .env, constants.ts reads from process.env", severity: "resolved" },
   { title: "Auto-Execution Disabled", description: "ProductionBot has auto-execution commented out for safety", severity: "medium" },
   { title: "No On-Chain Simulation", description: "Profit calculations are off-chain estimates only, no eth_call simulation before execution", severity: "high" },
   { title: "Curve Pool Addresses Zero", description: "CURVE_POOLS map contains 0x000...000 placeholder addresses", severity: "medium" },
