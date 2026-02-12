@@ -16,6 +16,7 @@ import { BalancerFlashloanStrategy } from "./strategies/balancerFlashloan";
 import { StableVolatileArbitrageStrategy } from "./strategies/stableVolatileArbitrage";
 import { RPC_URLS, CONTRACT_ADDRESS, PROFIT_CONFIG, TELEGRAM_CONFIG, TOKENS } from "./config/constants";
 import { ArbitrageOpportunity, Pool, DEXType } from "./types";
+import { poolRegistry } from "./pools/registry";
 
 // Configuration
 const SCAN_INTERVAL_MS = 5000; // 5 seconds
@@ -79,15 +80,20 @@ class ProductionBot {
       console.log(`✓ Contract: ${CONTRACT_ADDRESS}`);
     }
 
-    // Initialize strategies with pools
-    console.log("\n🎯 Initializing strategies...");
-    const pools = await this.loadPools();
+    // Initialize strategies with real pool discovery
+    console.log("\n🔍 Discovering pools from DEX factories...");
+    const pools = await poolRegistry.loadPools();
+    const stats = poolRegistry.getStats();
+    
+    console.log(`✓ Discovered ${stats.totalPools} pools:`);
+    for (const [dex, count] of Object.entries(stats.byDex)) {
+      console.log(`   - ${dex}: ${count} pools`);
+    }
     
     this.aaveStrategy.initialize(pools);
     this.balancerStrategy.initialize(pools);
     this.stableVolatileStrategy.initialize(pools);
 
-    console.log(`✓ Loaded ${pools.length} pools`);
     console.log("✓ All strategies initialized\n");
   }
 
@@ -121,6 +127,16 @@ class ProductionBot {
       // Wait before next scan
       await this.sleep(SCAN_INTERVAL_MS);
     }
+  }
+
+  /**
+   * Refresh pool data periodically
+   */
+  private async refreshPoolData(): Promise<void> {
+    const pools = await poolRegistry.refreshPools();
+    this.aaveStrategy.initialize(pools);
+    this.balancerStrategy.initialize(pools);
+    this.stableVolatileStrategy.initialize(pools);
   }
 
   /**
@@ -209,6 +225,8 @@ class ProductionBot {
     // Print stats periodically
     if (this.totalScans % 100 === 0) {
       this.printStats();
+      // Refresh pool data every 100 scans
+      await this.refreshPoolData();
     }
   }
 
