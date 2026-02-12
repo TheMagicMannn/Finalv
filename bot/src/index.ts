@@ -14,6 +14,7 @@ import { BalancerFlashloanStrategy } from "./strategies/balancerFlashloan";
 import { StableVolatileArbitrageStrategy } from "./strategies/stableVolatileArbitrage";
 import { RPC_URLS, TOKENS, CONTRACT_ADDRESS } from "./config/constants";
 import { Pool, DEXType } from "./types";
+import { poolRegistry } from "./pools/registry";
 
 // ASCII Art Banner
 const BANNER = `
@@ -101,14 +102,21 @@ async function main() {
   const balancerStrategy = new BalancerFlashloanStrategy();
   const stableVolatileStrategy = new StableVolatileArbitrageStrategy();
 
-  // In production, pools would be loaded from discovery
-  const mockPools: Pool[] = createMockPools();
+  // Discover real pools from factory contracts
+  console.log("\n🔍 Discovering pools from DEX factories...");
+  const pools = await poolRegistry.loadPools();
+  const stats = poolRegistry.getStats();
   
-  aaveStrategy.initialize(mockPools);
-  balancerStrategy.initialize(mockPools);
-  stableVolatileStrategy.initialize(mockPools);
+  console.log(`✓ Discovered ${stats.totalPools} pools across DEXs:`);
+  for (const [dex, count] of Object.entries(stats.byDex)) {
+    console.log(`   - ${dex}: ${count} pools`);
+  }
+  
+  aaveStrategy.initialize(pools);
+  balancerStrategy.initialize(pools);
+  stableVolatileStrategy.initialize(pools);
 
-  console.log(`✓ Aave V3 Strategy: ${aaveStrategy.getInfo().supportedTokens.length} flash tokens`);
+  console.log(`\n✓ Aave V3 Strategy: ${aaveStrategy.getInfo().supportedTokens.length} flash tokens`);
   console.log(`✓ Balancer Strategy: ${balancerStrategy.getInfo().advantage}`);
   console.log(`✓ Stable-Volatile Strategy: ${stableVolatileStrategy.getInfo().supportedStableTokens.length} stable tokens`);
 
@@ -183,35 +191,6 @@ async function scanForOpportunities(
     console.log("\n😔 No profitable opportunities found at this time.");
     console.log("   This is normal - keep scanning!");
   }
-}
-
-/**
- * Create mock pools for testing
- */
-function createMockPools(): Pool[] {
-  return [
-    {
-      address: "0x1234567890123456789012345678901234567890",
-      token0: TOKENS.WETH,
-      token1: TOKENS.USDC,
-      dex: DEXType.UniswapV3,
-      feeTier: 3000,
-      reserves: {
-        reserve0: ethers.parseEther("1000"),
-        reserve1: ethers.parseUnits("2000000", 6),
-      },
-    },
-    {
-      address: "0x2345678901234567890123456789012345678901",
-      token0: TOKENS.WETH,
-      token1: TOKENS.USDC,
-      dex: DEXType.AerodromeV2,
-      reserves: {
-        reserve0: ethers.parseEther("500"),
-        reserve1: ethers.parseUnits("1000000", 6),
-      },
-    },
-  ];
 }
 
 /**
