@@ -244,14 +244,14 @@ export const todoList = [
     ],
   },
   {
-    phase: "Phase 4: Execution & MEV",
+    phase: "Phase 4: Pool & Execution",
     priority: "high",
     items: [
+      { task: "Implement real-time pool state refresh via WebSocket/newBlock subscription", done: false },
+      { task: "Add pool staleness check - skip pools not updated within last 5 blocks", done: false },
       { task: "Enable auto-execution in productionBot.ts with proper safety guards", done: false },
       { task: "Implement Flashbots/private mempool submission for MEV protection", done: false },
       { task: "Add transaction nonce management for rapid successive executions", done: false },
-      { task: "Implement dynamic gas pricing (EIP-1559 priority fees based on urgency)", done: false },
-      { task: "Add profit-taking: auto-withdraw profits above threshold to cold wallet", done: false },
     ],
   },
   {
