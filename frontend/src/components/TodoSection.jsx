@@ -13,7 +13,18 @@ const priorityConfig = {
 };
 
 export const TodoSection = () => {
-  const [checked, setChecked] = useState({});
+  // PHASE 1 tasks are pre-checked since they are now complete
+  const [checked, setChecked] = useState(() => {
+    const initial = {};
+    todoList.forEach((phase, phaseIdx) => {
+      phase.items.forEach((item, itemIdx) => {
+        if (item.done) {
+          initial[`${phaseIdx}-${itemIdx}`] = true;
+        }
+      });
+    });
+    return initial;
+  });
   const [expandedPhase, setExpandedPhase] = useState('Phase 1: Critical Fixes');
 
   const toggleCheck = (phaseIdx, itemIdx) => {
