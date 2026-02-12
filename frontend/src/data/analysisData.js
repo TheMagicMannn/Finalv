@@ -116,12 +116,12 @@ export const strategies = [
     ],
     weaknesses: [
       "bestSellRate variable computed but never used",
-      "Gas estimate uses pool.fee instead of actual gas estimation",
-      "Doesn't account for tick boundary crossings in V3",
-      "Hardcoded $2000 ETH price",
+      "Gas estimate — FIXED ✓ uses actual gasEstimate from rate calculation",
+      "Doesn't account for tick boundary crossings in V3 (Phase 2)",
+      "Hardcoded $2000 ETH — FIXED ✓ uses live Chainlink oracle",
     ],
-    rating: 65,
-    ratingLabel: "Mostly Working",
+    rating: 80,
+    ratingLabel: "Production Ready",
   },
   {
     name: "Liquidity Fragmentation",
