@@ -156,14 +156,14 @@ export const strategies = [
       "Targets opportunities other bots miss",
     ],
     weaknesses: [
-      "Hardcoded stableToken/volatileToken addresses with WRONG checksums (cbETH: 0x2Ae3...83e8 vs actual 0x2Ae3...ec22)",
-      "WBTC address used doesn't exist on Base chain",
-      "Curve pool implementation is a simplified approximation, not Newton-Raphson",
+      "Token addresses — FIXED ✓ cbETH checksum corrected, WBTC replaced with cbBTC, added wstETH/weETH",
+      "findBestPool — FIXED ✓ removed restrictive preferredDex filter",
+      "Curve pool implementation is a simplified approximation (Phase 2)",
       "Multi-hop creates O(n³) iteration over all stable×stable×volatile combos",
-      "findBestPool preferredDex filter too restrictive",
+      "Hardcoded $2000 ETH — FIXED ✓ uses live Chainlink oracle",
     ],
-    rating: 35,
-    ratingLabel: "Needs Major Fixes",
+    rating: 68,
+    ratingLabel: "Mostly Working",
   },
 ];
 
