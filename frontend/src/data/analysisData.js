@@ -233,14 +233,14 @@ export const todoList = [
     ],
   },
   {
-    phase: "Phase 3: Pool & Data Quality",
+    phase: "Phase 3: Math & Rate Accuracy",
     priority: "high",
     items: [
+      { task: "Implement real Uniswap V4 rate calculation using PoolManager + StateView contracts", done: false },
+      { task: "Replace Curve approximation with proper Newton-Raphson D/y solver from Curve whitepaper", done: false },
       { task: "Fix BaseSwap factory/router duplication with Uniswap V2 - verify correct addresses", done: false },
       { task: "Populate CURVE_POOLS with real Base Curve pool addresses", done: false },
       { task: "Add minimum liquidity filter to pool registry (reject pools < $10k TVL)", done: false },
-      { task: "Implement real-time pool state refresh via WebSocket/newBlock subscription", done: false },
-      { task: "Add pool staleness check - skip pools not updated within last 5 blocks", done: false },
     ],
   },
   {
