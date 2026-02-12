@@ -5,72 +5,75 @@ A production-ready DeFi arbitrage bot for Base Chain using flash loans from Aave
 ## 🚀 Features
 
 ### Phase 1 (Complete) ✓
-- **Chainlink Price Oracle**: Real-time ETH, BTC, USDC prices from Chainlink
-- **Fixed Bellman-Ford Algorithm**: Correct cycle reconstruction for arbitrage detection
-- **Correct Token Addresses**: cbETH checksum, cbBTC (replaced WBTC), wstETH, weETH
-- **Environment Configuration**: All sensitive keys moved to `.env` file
-- **Deployment Script**: Fixed Aave V3 PoolAddressesProvider address
+- **Chainlink Price Oracle**: Real-time ETH, BTC, USDC prices
+- **Fixed Bellman-Ford Algorithm**: Correct cycle reconstruction
+- **Correct Token Addresses**: cbETH, cbBTC, wstETH, weETH
+- **Environment Configuration**: All sensitive keys in `.env`
 
 ### Phase 2 (Complete) ✓
-- **Dynamic Gas Estimation**: Uses `eth_estimateGas` instead of hardcoded values
-- **Multi-hop Swaps**: Support for A → B → C arbitrage paths (triangular arbitrage)
-- **Slippage Protection**: Dynamic slippage calculation and validation
-- **Transaction Simulation**: `eth_call` dry-runs before execution
+- **Dynamic Gas Estimation**: Uses `eth_estimateGas`
+- **Multi-hop Swaps**: A → B → C arbitrage paths
+- **Slippage Protection**: Per-swap slippage validation
+- **Transaction Simulation**: `eth_call` dry-runs
+- **Real Pool Discovery**: Factory contract queries
+
+### Phase 3 (Complete) ✓
+- **Uniswap V4 Rate Calculator**: Real rate calculation using PoolManager + StateView
+- **Curve Newton-Raphson Solver**: Accurate StableSwap invariant calculation
+- **Effective Rate Calculator**: Unified rate calculation across all DEX types
+- **WebSocket Pool Monitor**: Real-time pool updates via newBlock subscription
+- **Liquidity Filter**: Minimum $10k TVL threshold
 
 ## 📁 Project Structure
 
 ```
-bot/
-├── contracts/
-│   └── Arbitrage.sol           # Flash loan arbitrage smart contract
-├── scripts/
-│   └── deploy.ts               # Hardhat deployment script
-├── src/
-│   ├── config/
-│   │   └── constants.ts        # Configuration (reads from .env)
-│   ├── core/
-│   │   ├── graph.ts            # Bellman-Ford algorithm (Phase 1 fixed)
-│   │   ├── arbitragePathGenerator.ts  # Multi-hop paths (Phase 2)
-│   │   └── flashLoanOptimizer.ts      # Optimal loan calculation
-│   ├── strategies/
-│   │   ├── aaveV2Flashloan.ts
-│   │   ├── aaveV3Flashloan.ts
-│   │   ├── balancerFlashloan.ts
-│   │   └── stableVolatileArbitrage.ts
-│   ├── utils/
-│   │   ├── priceOracle.ts      # Chainlink integration (Phase 1)
-│   │   ├── gasEstimator.ts     # Dynamic gas (Phase 2)
-│   │   ├── slippageProtector.ts # Slippage protection (Phase 2)
-│   │   └── transactionSimulator.ts # eth_call simulation (Phase 2)
-│   ├── types/
-│   │   └── index.ts            # TypeScript definitions
-│   ├── index.ts                # CLI entry point
-│   └── productionBot.ts        # Production scanner
-├── .env.example                # Environment template
-├── package.json
-├── tsconfig.json
-└── hardhat.config.ts
+bot/src/
+├── config/
+│   └── constants.ts          # All configuration (env-based)
+├── core/
+│   ├── graph.ts              # Bellman-Ford (fixed)
+│   ├── arbitragePathGenerator.ts  # Multi-hop paths
+│   └── flashLoanOptimizer.ts # Loan optimization
+├── math/                     # Phase 3 NEW
+│   ├── uniswapV4.ts          # V4 rate calculator
+│   ├── curve.ts              # Newton-Raphson solver
+│   ├── effectiveRate.ts      # Unified rate calculator
+│   └── index.ts
+├── pools/
+│   ├── discovery.ts          # Factory queries
+│   ├── registry.ts           # Pool caching
+│   ├── websocket.ts          # Real-time updates (Phase 3)
+│   ├── liquidityFilter.ts    # TVL filtering (Phase 3)
+│   └── index.ts
+├── strategies/
+│   ├── aaveV2Flashloan.ts
+│   ├── aaveV3Flashloan.ts
+│   ├── balancerFlashloan.ts
+│   └── stableVolatileArbitrage.ts
+├── utils/
+│   ├── priceOracle.ts        # Chainlink feeds
+│   ├── gasEstimator.ts       # eth_estimateGas
+│   ├── slippageProtector.ts  # Slippage validation
+│   └── transactionSimulator.ts
+├── types/
+│   └── index.ts
+├── index.ts                  # CLI entry point
+├── productionBot.ts          # Production scanner v1
+└── productionBotV2.ts        # WebSocket-enabled scanner (Phase 3)
 ```
 
 ## 🛠️ Installation
 
 ```bash
-# Clone and navigate to bot directory
 cd bot
-
-# Install dependencies
 npm install
-
-# Copy environment file
 cp .env.example .env
-
-# Configure your .env file
-nano .env
+nano .env  # Configure your settings
 ```
 
 ## ⚙️ Configuration
 
-Edit `.env` with your values:
+Edit `.env`:
 
 ```env
 # Required
@@ -96,29 +99,34 @@ npm start
 npm start -- --scan
 ```
 
+### Run Production Bot (Polling)
+```bash
+npm run start:production
+```
+
+### Run Production Bot V2 (WebSocket) ⭐
+```bash
+npm run start:v2
+```
+
 ### Deploy Contract
 ```bash
 npm run deploy
 ```
 
-### Run Production Bot
-```bash
-npm run start:production
-```
-
 ## 📊 Supported DEXs
 
-| DEX | Type | Status |
-|-----|------|--------|
-| Uniswap V4 | Pool Manager | ✅ Configured |
-| Uniswap V3 | Factory | ✅ Configured |
-| Uniswap V2 | Factory | ✅ Configured |
-| SushiSwap V3 | Factory | ✅ Configured |
-| PancakeSwap V3 | Factory | ✅ Configured |
-| Aerodrome V2 | Factory | ✅ Configured |
-| Aerodrome V3 | Factory | ✅ Configured |
-| Curve | Factory | ⚠️ Partial |
-| BaseSwap | Factory | ⚠️ Warning |
+| DEX | Type | Math | Status |
+|-----|------|------|--------|
+| Uniswap V4 | Pool Manager | Phase 3 | ✅ Full Support |
+| Uniswap V3 | Concentrated | Built-in | ✅ Full Support |
+| Uniswap V2 | Constant Product | Built-in | ✅ Full Support |
+| SushiSwap V3 | Concentrated | Built-in | ✅ Full Support |
+| PancakeSwap V3 | Concentrated | Built-in | ✅ Full Support |
+| Aerodrome V2 | Constant Product | Built-in | ✅ Full Support |
+| Aerodrome V3 | Concentrated | Built-in | ✅ Full Support |
+| Curve | StableSwap | Phase 3 | ✅ Newton-Raphson |
+| BaseSwap | Constant Product | Built-in | ✅ Full Support |
 
 ## 💰 Flash Loan Providers
 
@@ -127,74 +135,105 @@ npm run start:production
 | Aave V3 | 0.09% | WETH, USDC, USDbC, DAI, cbETH, cbBTC, wstETH |
 | Balancer | 0% | WETH, USDC, DAI |
 
-## 🎯 Arbitrage Strategies
+## 🔧 Phase 3 Features
 
-### 1. Multi-Hop Cyclic Arbitrage
-Detects profitable cycles using Bellman-Ford algorithm:
-- Formula: `∏Rᵢ > 1 ⟺ Σln(Rᵢ) > 0`
-- Max hops: 4
-- Rating: 82% (Production Ready)
+### WebSocket Pool Monitoring
 
-### 2. Fee-Tier Mispricing
-Same token pair with different fee tiers:
-- Max hops: 2
-- Rating: 80% (Production Ready)
+```typescript
+import { wsPoolMonitor } from "./pools/websocket";
 
-### 3. Liquidity Fragmentation
-Cross-DEX slope-based arbitrage:
-- Max hops: 2
-- Rating: 78% (Production Ready)
+// Connect to WebSocket
+await wsPoolMonitor.connect();
 
-### 4. Stable-Volatile Arbitrage
-Exploits curve shape differences:
-- Max hops: 2-4
-- Rating: 68% (Mostly Working)
+// Add pools to monitor
+wsPoolMonitor.addPools(pools);
+
+// Listen for events
+wsPoolMonitor.on("newBlock", (blockNumber) => {
+  console.log(`New block: ${blockNumber}`);
+});
+
+wsPoolMonitor.on("significantChange", async (event) => {
+  // Trigger immediate scan
+  await scanForArbitrage(event.pool);
+});
+```
+
+### Uniswap V4 Rate Calculation
+
+```typescript
+import { uniswapV4Calculator } from "./math/uniswapV4";
+
+const result = await uniswapV4Calculator.calculateRate(
+  tokenIn,
+  tokenOut,
+  3000, // fee
+  amountIn,
+  true  // zeroForOne
+);
+
+console.log(`Rate: ${result.rate}`);
+console.log(`Amount out: ${result.amountOut}`);
+console.log(`Price impact: ${result.priceImpact}%`);
+```
+
+### Curve Newton-Raphson Solver
+
+```typescript
+import { curveMath } from "./math/curve";
+
+const result = await curveMath.calculateRate(
+  poolAddress,
+  tokenIn,
+  tokenOut,
+  amountIn
+);
+
+console.log(`Output: ${result.amountOut}`);
+console.log(`Fee: ${result.fee}`);
+```
+
+### Liquidity Filter
+
+```typescript
+import { liquidityFilter } from "./pools/liquidityFilter";
+
+// Set minimum liquidity
+liquidityFilter.setMinLiquidity(10000); // $10k
+
+// Filter pools
+const filteredPools = await liquidityFilter.filterByLiquidity(pools);
+```
 
 ## 🔐 Security
 
-- All API keys stored in `.env` (not in code)
+- All API keys in `.env` file
 - Router whitelist validation
 - Minimum profit enforcement
 - Emergency pause functionality
 - Reentrancy protection
+- Simulation before execution
 
 ## ⚠️ Risks
 
-- **Smart Contract Risk**: The contract handles flash loans and multi-DEX swaps
+- **Smart Contract Risk**: Flash loans and multi-DEX swaps
 - **MEV Risk**: Front-running and sandwich attacks
-- **Gas Spikes**: Network congestion can eliminate profits
-- **Price Oracle Lag**: Chainlink updates may lag market prices
+- **Gas Spikes**: Network congestion
+- **Price Oracle Lag**: Chainlink update delays
 
 ## 📈 Monitoring
 
-The production bot provides:
-- Real-time scan statistics
-- Opportunity logging
-- Telegram alerts for executed trades
-- Gas price monitoring
-
-## 🧪 Testing
-
-```bash
-# Run on Hardhat fork
-npm test
-
-# Deploy to testnet first
-npx hardhat run scripts/deploy.ts --network base-sepolia
-```
+Production Bot V2 provides:
+- Real-time block processing
+- Pool update counters
+- Significant change detection
+- WebSocket connection status
+- Opportunity statistics
 
 ## 📝 License
 
 MIT
 
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create feature branch
-3. Commit changes
-4. Push to branch
-5. Create Pull Request
-
 ---
 
-**⚠️ Disclaimer**: This software is for educational purposes. Use at your own risk. Always test on testnets first and never invest more than you can afford to lose.
+**⚠️ Disclaimer**: Educational purposes only. Test on testnets first.
