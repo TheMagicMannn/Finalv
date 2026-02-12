@@ -9,6 +9,7 @@ const severityConfig = {
   critical: { color: 'text-destructive', bg: 'bg-destructive/10', border: 'border-destructive/20', label: 'Critical' },
   high: { color: 'text-warning', bg: 'bg-warning/10', border: 'border-warning/20', label: 'High' },
   medium: { color: 'text-accent', bg: 'bg-accent/10', border: 'border-accent/20', label: 'Medium' },
+  resolved: { color: 'text-success', bg: 'bg-success/10', border: 'border-success/20', label: 'Resolved' },
 };
 
 export const AnalysisSection = () => {
