@@ -136,12 +136,12 @@ export const strategies = [
       "Uses relative delta (0.01%) for marginal rate precision",
     ],
     weaknesses: [
-      "Marginal rate calculation divides by delta that could be 0 for tiny amounts",
-      "Doesn't validate that pools have sufficient liquidity before computing slopes",
-      "Hardcoded $2000 ETH price",
+      "Marginal rate — FIXED ✓ added guards against zero/NaN division",
+      "Liquidity validation — FIXED ✓ added isFinite() and > 0 checks",
+      "Hardcoded $2000 ETH — FIXED ✓ uses live Chainlink oracle",
     ],
-    rating: 60,
-    ratingLabel: "Partially Working",
+    rating: 78,
+    ratingLabel: "Production Ready",
   },
   {
     name: "Stable ↔ Volatile Curve",
