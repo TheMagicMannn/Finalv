@@ -32,7 +32,7 @@ export const HeroSection = () => {
               Base Chain
             </Badge>
             <Badge variant="outline" className="border-warning/30 text-warning bg-warning/5 font-mono text-xs">
-              Pre-Production
+              {botOverview.status}
             </Badge>
           </div>
 
