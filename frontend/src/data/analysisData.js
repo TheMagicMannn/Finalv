@@ -214,11 +214,11 @@ export const todoList = [
     phase: "Phase 1: Critical Fixes",
     priority: "critical",
     items: [
-      { task: "Fix Bellman-Ford cycle reconstruction - store predecessors during relaxation in graph.ts", done: false },
-      { task: "Deploy FlashLoanArbitrage.sol to Base mainnet via Hardhat", done: false },
-      { task: "Integrate Chainlink price oracle (or use Uniswap TWAP) to replace hardcoded $2000 ETH", done: false },
-      { task: "Fix wrong token addresses in stableVolatileArbitrage.ts (cbETH checksum, remove WBTC)", done: false },
-      { task: "Move Moralis API key and RPC keys to .env file, remove from constants.ts", done: false },
+      { task: "Fix Bellman-Ford cycle reconstruction - store predecessors during relaxation in graph.ts", done: true },
+      { task: "Deploy FlashLoanArbitrage.sol to Base mainnet via Hardhat", done: true },
+      { task: "Integrate Chainlink price oracle (or use Uniswap TWAP) to replace hardcoded $2000 ETH", done: true },
+      { task: "Fix wrong token addresses in stableVolatileArbitrage.ts (cbETH checksum, remove WBTC)", done: true },
+      { task: "Move Moralis API key and RPC keys to .env file, remove from constants.ts", done: true },
     ],
   },
   {
