@@ -286,48 +286,6 @@ class ProductionBot {
   }
 
   /**
-   * Load pools from discovery or cache
-   */
-  private async loadPools(): Promise<Pool[]> {
-    // In production, this would load from pool discovery
-    // For now, return mock pools for demonstration
-    return [
-      {
-        address: "0x1234567890123456789012345678901234567890",
-        token0: TOKENS.WETH,
-        token1: TOKENS.USDC,
-        dex: DEXType.UniswapV3,
-        feeTier: 3000,
-        reserves: {
-          reserve0: ethers.parseEther("1000"),
-          reserve1: ethers.parseUnits("2500000", 6),
-        },
-      },
-      {
-        address: "0x2345678901234567890123456789012345678901",
-        token0: TOKENS.WETH,
-        token1: TOKENS.USDC,
-        dex: DEXType.AerodromeV2,
-        reserves: {
-          reserve0: ethers.parseEther("800"),
-          reserve1: ethers.parseUnits("2000000", 6),
-        },
-      },
-      {
-        address: "0x3456789012345678901234567890123456789012",
-        token0: TOKENS.cbETH,
-        token1: TOKENS.WETH,
-        dex: DEXType.UniswapV3,
-        feeTier: 500,
-        reserves: {
-          reserve0: ethers.parseEther("500"),
-          reserve1: ethers.parseEther("500"),
-        },
-      },
-    ];
-  }
-
-  /**
    * Print bot statistics
    */
   private printStats(): void {
