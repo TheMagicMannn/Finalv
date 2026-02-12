@@ -1,0 +1,27 @@
+{
+  "name": "supergay-v2-arbitrage-bot",
+  "version": "2.0.0",
+  "description": "DeFi Flash Loan Arbitrage Bot for Base Chain",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "ts-node src/index.ts",
+    "start:production": "ts-node src/productionBot.ts",
+    "deploy": "npx hardhat run scripts/deploy.ts --network base",
+    "test": "jest",
+    "lint": "eslint src/**/*.ts"
+  },
+  "dependencies": {
+    "ethers": "^6.9.0",
+    "dotenv": "^16.3.1",
+    "axios": "^1.6.2",
+    "winston": "^3.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "typescript": "^5.3.2",
+    "ts-node": "^10.9.2",
+    "@nomicfoundation/hardhat-toolbox": "^4.0.0",
+    "hardhat": "^2.19.2"
+  }
+}
