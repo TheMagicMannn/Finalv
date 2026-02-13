@@ -488,14 +488,16 @@ export class DynamicGasManager {
   }
 
   /**
-   * Get gas statistics
+   * Get comprehensive gas statistics including EWMA and spike detection
    */
   getStats(): {
     historySize: number;
     avgBaseFee: string;
     minBaseFee: string;
     maxBaseFee: string;
+    ewmaBaseFee: string;
     congestionLevel: string;
+    isSpike: boolean;
   } {
     if (this.gasHistory.length === 0) {
       return {
@@ -503,7 +505,9 @@ export class DynamicGasManager {
         avgBaseFee: "0",
         minBaseFee: "0",
         maxBaseFee: "0",
+        ewmaBaseFee: "0",
         congestionLevel: "unknown",
+        isSpike: false,
       };
     }
 
@@ -522,7 +526,9 @@ export class DynamicGasManager {
       avgBaseFee: ethers.formatUnits(avgBaseFee, "gwei"),
       minBaseFee: ethers.formatUnits(minBaseFee, "gwei"),
       maxBaseFee: ethers.formatUnits(maxBaseFee, "gwei"),
+      ewmaBaseFee: ethers.formatUnits(this.ewmaBaseFee, "gwei"),
       congestionLevel,
+      isSpike: this.detectGasSpike(),
     };
   }
 }
