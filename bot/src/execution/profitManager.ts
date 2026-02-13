@@ -35,11 +35,14 @@ interface WithdrawalRecord {
   toAddress: string;
 }
 
-// Contract ABI for profit withdrawal
+// Contract ABI for profit withdrawal (including batch and ETH withdrawal)
 const PROFIT_WITHDRAWAL_ABI = [
   "function withdrawProfits(address token, uint256 amount) external",
+  "function batchWithdrawProfits(address[] tokens, uint256[] amounts) external",
   "function rescueTokens(address token, uint256 amount) external",
+  "function rescueETH() external",
   "function owner() external view returns (address)",
+  "event ProfitWithdrawn(address indexed token, uint256 amount)",
 ];
 
 export class ProfitManager {
