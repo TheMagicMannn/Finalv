@@ -449,22 +449,55 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
     }
 
     /**
-     * @notice Execute Curve swap
+     * @notice Execute Curve swap with dynamic coin index resolution
+     * @dev Queries pool.coins() to determine correct indices for tokenIn/tokenOut
+     * @dev Supports both int128 and uint256 exchange() variants
      */
     function _swapCurve(
         SwapStep memory step,
         uint256 amountIn
     ) internal returns (uint256) {
-        // Curve pools use exchange function directly
-        bytes memory data = abi.encodeWithSignature(
-            "exchange(int128,int128,uint256,uint256)",
-            0, // i (token in index)
-            1, // j (token out index)
-            amountIn,
-            step.minAmountOut
+        // Dynamically determine coin indices by querying the pool
+        // Curve pools store coins at sequential indices (0, 1, 2, ...)
+        int128 indexIn = -1;
+        int128 indexOut = -1;
+        
+        for (uint256 idx = 0; idx < 8; idx++) {
+            try ICurvePool(step.pool).coins(idx) returns (address coin) {
+                if (coin == step.tokenIn) indexIn = int128(int256(idx));
+                if (coin == step.tokenOut) indexOut = int128(int256(idx));
+            } catch {
+                break; // No more coins in this pool
+            }
+        }
+        
+        require(indexIn >= 0 && indexOut >= 0, "Curve: tokens not found in pool");
+        require(indexIn != indexOut, "Curve: same token in/out");
+        
+        // Try int128 variant first (StableSwap pools - most common)
+        (bool success, bytes memory result) = step.pool.call(
+            abi.encodeWithSignature(
+                "exchange(int128,int128,uint256,uint256)",
+                indexIn,
+                indexOut,
+                amountIn,
+                step.minAmountOut
+            )
         );
         
-        (bool success, bytes memory result) = step.pool.call(data);
+        if (!success) {
+            // Try uint256 variant (CryptoSwap and newer Curve pools)
+            (success, result) = step.pool.call(
+                abi.encodeWithSignature(
+                    "exchange(uint256,uint256,uint256,uint256)",
+                    uint256(int256(indexIn)),
+                    uint256(int256(indexOut)),
+                    amountIn,
+                    step.minAmountOut
+                )
+            );
+        }
+        
         require(success, "Curve swap failed");
         
         return abi.decode(result, (uint256));
