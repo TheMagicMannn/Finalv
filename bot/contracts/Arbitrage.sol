@@ -234,13 +234,19 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
     /**
      * @notice Execute a single swap step
      * @dev Routes to appropriate DEX handler based on type
+     * @dev Determines correct approval target (router vs pool) per DEX type
      */
     function _executeSwap(
         SwapStep memory step,
         uint256 amountIn
     ) internal returns (uint256 amountOut) {
-        // Approve token spending
-        IERC20(step.tokenIn).safeApprove(step.pool, amountIn);
+        // Determine approval target: routers for V2/V3, Universal Router for V4, pool for Curve
+        address approvalTarget = _getApprovalTarget(step.dexType, step.pool);
+        
+        // Safe approve pattern: reset to 0 first to prevent ERC20 approve race condition
+        // Some tokens (USDT) require approval to be 0 before setting a new value
+        IERC20(step.tokenIn).safeApprove(approvalTarget, 0);
+        IERC20(step.tokenIn).safeApprove(approvalTarget, amountIn);
         
         if (step.dexType == DexType.UniswapV2 || 
             step.dexType == DexType.AerodromeV2 ||
@@ -262,10 +268,25 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         
         require(amountOut >= step.minAmountOut, "Slippage exceeded");
         
-        // Reset approval
-        IERC20(step.tokenIn).safeApprove(step.pool, 0);
+        // Reset approval after swap for safety
+        IERC20(step.tokenIn).safeApprove(approvalTarget, 0);
         
         return amountOut;
+    }
+
+    /**
+     * @notice Get correct approval target for a DEX type
+     * @dev Router-based DEXes need approval to router, not pool
+     * @dev Curve and direct-pool DEXes need approval to pool
+     */
+    function _getApprovalTarget(DexType dexType, address pool) internal view returns (address) {
+        if (dexType == DexType.Curve) {
+            return pool; // Curve pools handle swaps directly
+        }
+        // All other DEX types use their router
+        address router = _getRouterForDex(dexType);
+        require(router != address(0), "No router for DEX type");
+        return router;
     }
 
     /**
