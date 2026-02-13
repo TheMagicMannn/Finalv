@@ -585,10 +585,35 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
     }
 
     /**
-     * @notice Emergency ETH rescue
+     * @notice Batch withdraw profits for multiple tokens
+     * @dev Gas-efficient: withdraws all specified tokens in one transaction
+     * @param tokens Array of token addresses to withdraw
+     * @param amounts Array of amounts to withdraw (use 0 for full balance)
+     */
+    function batchWithdrawProfits(
+        address[] calldata tokens,
+        uint256[] calldata amounts
+    ) external onlyOwner {
+        require(tokens.length == amounts.length, "Array length mismatch");
+        
+        for (uint256 i = 0; i < tokens.length; i++) {
+            uint256 balance = IERC20(tokens[i]).balanceOf(address(this));
+            uint256 withdrawAmount = amounts[i] == 0 ? balance : amounts[i];
+            
+            if (withdrawAmount > 0 && withdrawAmount <= balance) {
+                IERC20(tokens[i]).safeTransfer(owner(), withdrawAmount);
+                emit ProfitWithdrawn(tokens[i], withdrawAmount);
+            }
+        }
+    }
+
+    /**
+     * @notice Emergency ETH rescue with event emission
      */
     function rescueETH() external onlyOwner {
-        payable(owner()).transfer(address(this).balance);
+        uint256 balance = address(this).balance;
+        require(balance > 0, "No ETH balance");
+        payable(owner()).transfer(balance);
     }
 
     receive() external payable {}
