@@ -218,210 +218,283 @@ export class FlashbotsSubmitter {
   }
 
   /**
-   * Simulate bundle before submission
+   * Simulate transaction before submission using eth_call
+   * On Base chain, we use eth_call against the current state to verify profitability
+   * This replaces the Ethereum-specific eth_callBundle
    */
-  async simulateBundle(
-    signedTransactions: string[],
-    blockNumber: number,
-    stateBlockNumber?: number
+  async simulateTransaction(
+    to: string,
+    data: string,
+    value: bigint = 0n,
+    from?: string
   ): Promise<SimulationResult> {
-    if (!this.authSigner) {
-      throw new Error("Flashbots not initialized");
-    }
-
     try {
-      const simulationPayload = {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "eth_callBundle",
-        params: [
-          {
-            txs: signedTransactions,
-            blockNumber: `0x${blockNumber.toString(16)}`,
-            stateBlockNumber: stateBlockNumber 
-              ? `0x${stateBlockNumber.toString(16)}` 
-              : "latest",
-          },
-        ],
+      const callData: any = {
+        to,
+        data,
+        value: `0x${value.toString(16)}`,
       };
+      if (from) callData.from = from;
 
-      const signature = await this.signPayload(simulationPayload);
-
-      const response = await fetch(FLASHBOTS_RPC.baseBuilder, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Flashbots-Signature": `${this.authSigner.address}:${signature}`,
-        },
-        body: JSON.stringify(simulationPayload),
-      });
-
-      const result = await response.json();
-
-      if (result.error) {
-        return {
-          success: false,
-          profit: 0n,
-          gasUsed: 0n,
-          revertReason: result.error.message,
-        };
-      }
-
-      // Parse simulation results
-      const bundleResults = result.result.results;
-      let totalGasUsed = 0n;
-      let profit = 0n;
-      const logs: string[] = [];
-
-      for (const txResult of bundleResults) {
-        if (txResult.error) {
-          return {
-            success: false,
-            profit: 0n,
-            gasUsed: 0n,
-            revertReason: txResult.error,
-          };
-        }
-        totalGasUsed += BigInt(txResult.gasUsed);
-        logs.push(...(txResult.logs || []));
-      }
-
-      // Calculate profit from coinbase transfer
-      if (result.result.coinbaseDiff) {
-        profit = BigInt(result.result.coinbaseDiff);
+      // Use eth_call to simulate
+      const result = await this.provider.send("eth_call", [callData, "latest"]);
+      
+      // Estimate gas for the transaction
+      let gasUsed = 0n;
+      try {
+        const gasEstimate = await this.provider.send("eth_estimateGas", [callData]);
+        gasUsed = BigInt(gasEstimate);
+      } catch {
+        // Gas estimation may fail if simulation fails
       }
 
       return {
         success: true,
-        profit,
-        gasUsed: totalGasUsed,
-        logs,
+        profit: 0n, // Profit must be calculated from decoded result
+        gasUsed,
+        logs: [result],
       };
     } catch (error: any) {
+      // Parse revert reason from error
+      let revertReason = error.message;
+      if (error.data) {
+        try {
+          const iface = new ethers.Interface(["error Error(string)"]);
+          const decoded = iface.parseError(error.data);
+          if (decoded) revertReason = decoded.args[0];
+        } catch {
+          revertReason = error.data;
+        }
+      }
+
       return {
         success: false,
         profit: 0n,
         gasUsed: 0n,
-        revertReason: error.message,
+        revertReason,
       };
     }
   }
 
   /**
-   * Get bundle stats (for monitoring inclusion)
+   * Monitor transaction inclusion status
+   * Polls for receipt with timeout - essential for arbitrage timing
    */
-  async getBundleStats(bundleHash: string): Promise<{
-    isHighPriority: boolean;
-    isSimulated: boolean;
-    consideredByBuildersAt: number[];
-    sealedByBuildersAt: number[];
-  } | null> {
-    if (!this.authSigner) return null;
+  async waitForInclusion(
+    txHash: string,
+    timeoutMs: number = TX_INCLUSION_TIMEOUT
+  ): Promise<TxStatus> {
+    const status: TxStatus = {
+      hash: txHash,
+      submitted: Date.now(),
+      confirmed: false,
+    };
+
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      try {
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        
+        if (receipt) {
+          status.confirmed = receipt.status === 1;
+          status.blockNumber = receipt.blockNumber;
+          status.gasUsed = receipt.gasUsed;
+          status.effectiveGasPrice = receipt.gasPrice;
+          
+          if (!status.confirmed) {
+            status.error = "Transaction reverted on-chain";
+          }
+
+          // Update tracking
+          this.pendingTxs.set(txHash, status);
+          this.submissionStats.confirmations++;
+          
+          return status;
+        }
+      } catch {
+        // Provider error, continue polling
+      }
+
+      await this.sleep(TX_POLL_INTERVAL);
+    }
+
+    // Timeout - transaction may still be pending
+    status.error = `Transaction not included within ${timeoutMs}ms`;
+    this.submissionStats.failures++;
+    this.pendingTxs.set(txHash, status);
+    return status;
+  }
+
+  /**
+   * Cancel a pending transaction by submitting a replacement with same nonce
+   * On Base chain, this is the only way to "cancel" - no bundle cancellation
+   */
+  async cancelTransaction(
+    nonce: number,
+    gasPriceMultiplier: number = 1.5
+  ): Promise<{ success: boolean; replacementHash?: string; error?: string }> {
+    if (!this.authSigner) {
+      return { success: false, error: "Auth signer not initialized" };
+    }
 
     try {
-      const payload = {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "flashbots_getBundleStats",
-        params: [bundleHash],
+      // Get current gas price and multiply for replacement
+      const feeData = await this.provider.getFeeData();
+      const maxFeePerGas = feeData.maxFeePerGas || 0n;
+      const maxPriorityFeePerGas = feeData.maxPriorityFeePerGas || 0n;
+      
+      // Build replacement transaction (self-transfer with higher gas)
+      const replacementTx = {
+        to: this.authSigner.address,
+        value: 0n,
+        nonce,
+        maxFeePerGas: (maxFeePerGas * BigInt(Math.floor(gasPriceMultiplier * 100))) / 100n,
+        maxPriorityFeePerGas: (maxPriorityFeePerGas * BigInt(Math.floor(gasPriceMultiplier * 100))) / 100n,
+        gasLimit: 21000n,
+        chainId: 8453n, // Base chain ID
+        type: 2, // EIP-1559
       };
 
-      const signature = await this.signPayload(payload);
+      const signedTx = await this.authSigner.signTransaction(replacementTx);
+      const result = await this.submitProtected(signedTx);
 
-      const response = await fetch(FLASHBOTS_RPC.baseBuilder, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Flashbots-Signature": `${this.authSigner.address}:${signature}`,
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const result = await response.json();
-      return result.result;
-    } catch {
-      return null;
+      return {
+        success: result.success,
+        replacementHash: result.txHash,
+        error: result.error,
+      };
+    } catch (error: any) {
+      return { success: false, error: error.message };
     }
   }
 
   /**
-   * Cancel pending bundle
+   * Speed up a pending transaction by resubmitting with higher gas
    */
-  async cancelBundle(bundleHash: string): Promise<boolean> {
-    if (!this.authSigner) return false;
+  async speedUpTransaction(
+    originalTx: ethers.TransactionLike,
+    gasBumpPercent: number = 20
+  ): Promise<SubmissionResponse> {
+    if (!this.authSigner) {
+      return { txHash: "", success: false, submittedVia: "direct", error: "Auth signer not initialized" };
+    }
 
     try {
-      const payload = {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "eth_cancelBundle",
-        params: [{ bundleHash }],
+      const bumpMultiplier = BigInt(100 + gasBumpPercent);
+      
+      // Bump gas prices by specified percentage
+      const bumpedTx = {
+        ...originalTx,
+        maxFeePerGas: ((originalTx.maxFeePerGas || 0n) as bigint * bumpMultiplier) / 100n,
+        maxPriorityFeePerGas: ((originalTx.maxPriorityFeePerGas || 0n) as bigint * bumpMultiplier) / 100n,
       };
 
-      const signature = await this.signPayload(payload);
-
-      const response = await fetch(FLASHBOTS_RPC.baseBuilder, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Flashbots-Signature": `${this.authSigner.address}:${signature}`,
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const result = await response.json();
-      return !result.error;
-    } catch {
-      return false;
+      const signedTx = await this.authSigner.signTransaction(bumpedTx);
+      return this.submitProtected(signedTx);
+    } catch (error: any) {
+      return { txHash: "", success: false, submittedVia: "direct", error: error.message };
     }
   }
 
   /**
-   * Sign payload for Flashbots authentication
+   * Direct submission to Base sequencer (fallback)
    */
-  private async signPayload(payload: any): Promise<string> {
-    if (!this.authSigner) throw new Error("Auth signer not initialized");
-    
-    const body = JSON.stringify(payload);
-    const messageHash = ethers.id(body);
-    return this.authSigner.signMessage(ethers.getBytes(messageHash));
-  }
-
-  /**
-   * Regular submission fallback
-   */
-  private async submitRegular(signedTx: string): Promise<{
-    txHash: string;
-    success: boolean;
-    error?: string;
-  }> {
+  private async submitDirect(
+    signedTx: string,
+    startTime: number
+  ): Promise<SubmissionResponse> {
     try {
       const txHash = await this.provider.send("eth_sendRawTransaction", [signedTx]);
-      return { txHash, success: true };
+      this.submissionStats.directSubmissions++;
+      
+      const result: SubmissionResponse = {
+        txHash,
+        success: true,
+        submittedVia: "direct",
+        latencyMs: Date.now() - startTime,
+      };
+
+      this.pendingTxs.set(txHash, {
+        hash: txHash,
+        submitted: Date.now(),
+        confirmed: false,
+      });
+
+      this.updateAvgLatency(result.latencyMs!);
+      return result;
     } catch (error: any) {
-      return { txHash: "", success: false, error: error.message };
+      this.submissionStats.failures++;
+      return {
+        txHash: "",
+        success: false,
+        submittedVia: "fallback",
+        error: error.message,
+        latencyMs: Date.now() - startTime,
+      };
     }
   }
 
   /**
-   * Check if Flashbots is available
+   * Update rolling average latency
    */
-  isAvailable(): boolean {
-    return this.flashbotsProvider !== null && this.authSigner !== null;
+  private updateAvgLatency(latencyMs: number): void {
+    const total = this.submissionStats.totalSubmitted;
+    const prevAvg = this.submissionStats.avgLatencyMs;
+    // Exponential moving average
+    this.submissionStats.avgLatencyMs = total === 1
+      ? latencyMs
+      : prevAvg * 0.9 + latencyMs * 0.1;
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   /**
-   * Get Flashbots status
+   * Check if MEV protection is available
+   */
+  isAvailable(): boolean {
+    return this.authSigner !== null;
+  }
+
+  /**
+   * Get pending transaction count
+   */
+  getPendingCount(): number {
+    return Array.from(this.pendingTxs.values()).filter(tx => !tx.confirmed).length;
+  }
+
+  /**
+   * Clean up confirmed/expired transactions from tracking
+   */
+  cleanupPending(maxAgeMs: number = 300_000): void {
+    const now = Date.now();
+    for (const [hash, status] of this.pendingTxs) {
+      if (status.confirmed || now - status.submitted > maxAgeMs) {
+        this.pendingTxs.delete(hash);
+      }
+    }
+  }
+
+  /**
+   * Get comprehensive MEV protection status
    */
   getStatus(): {
     initialized: boolean;
+    protectAvailable: boolean;
     rpcEndpoint: string;
     authAddress?: string;
+    stats: typeof this.submissionStats;
+    pendingTxs: number;
   } {
     return {
       initialized: this.isAvailable(),
-      rpcEndpoint: FLASHBOTS_RPC.base,
+      protectAvailable: this.protectProvider !== null,
+      rpcEndpoint: MEV_PROTECT_RPC.protect,
       authAddress: this.authSigner?.address,
+      stats: { ...this.submissionStats },
+      pendingTxs: this.getPendingCount(),
     };
   }
 }
