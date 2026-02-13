@@ -1,5 +1,6 @@
 // ========================================
-// EXECUTION MODULE INDEX
+// EXECUTION MODULE INDEX - PHASE 4
+// Auto-execution, MEV protection, gas, nonce, profit
 // ========================================
 
 export { FlashbotsSubmitter, flashbotsSubmitter } from "./flashbots";
