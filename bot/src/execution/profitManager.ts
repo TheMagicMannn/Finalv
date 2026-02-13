@@ -194,7 +194,8 @@ export class ProfitManager {
   }
 
   /**
-   * Withdraw specific token profits
+   * Withdraw specific token profits from contract
+   * Handles both ERC20 tokens and native ETH
    */
   async withdrawToken(
     tokenAddress: string,
@@ -218,20 +219,35 @@ export class ProfitManager {
         return { success: false, error: "Not contract owner" };
       }
 
-      // Execute withdrawal
-      const tx = await this.contract.withdrawProfits(tokenAddress, amount);
-      const receipt = await tx.wait();
+      let tx: ethers.TransactionResponse;
+      let symbol: string;
+      let decimals: number;
 
-      // Get token info for logging
-      const tokenContract = new ethers.Contract(
-        tokenAddress,
-        ["function symbol() view returns (string)", "function decimals() view returns (uint8)"],
-        this.provider
-      );
-      const [symbol, decimals] = await Promise.all([
-        tokenContract.symbol().catch(() => "UNKNOWN"),
-        tokenContract.decimals().catch(() => 18),
-      ]);
+      if (tokenAddress === ethers.ZeroAddress) {
+        // ETH withdrawal via rescueETH
+        tx = await this.contract.rescueETH();
+        symbol = "ETH";
+        decimals = 18;
+      } else {
+        // ERC20 withdrawal
+        tx = await this.contract.withdrawProfits(tokenAddress, amount);
+        
+        // Get token info for logging
+        const tokenContract = new ethers.Contract(
+          tokenAddress,
+          ["function symbol() view returns (string)", "function decimals() view returns (uint8)"],
+          this.provider
+        );
+        [symbol, decimals] = await Promise.all([
+          tokenContract.symbol().catch(() => "UNKNOWN"),
+          tokenContract.decimals().catch(() => 18),
+        ]);
+      }
+
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) {
+        return { success: false, error: "Transaction reverted" };
+      }
 
       const valueUSD = await priceOracle.toUSD(symbol, amount, decimals);
 
@@ -257,6 +273,8 @@ export class ProfitManager {
 
   /**
    * Withdraw all profits above threshold
+   * Uses BigInt-safe math to avoid Number overflow for large token balances
+   * Supports batch withdrawal for gas efficiency
    */
   async withdrawAllProfits(): Promise<{
     success: boolean;
@@ -270,27 +288,108 @@ export class ProfitManager {
 
     const balances = await this.getContractBalances();
     
+    // Separate ERC20 tokens for batch withdrawal and ETH
+    const erc20Withdrawals: { token: string; amount: bigint; symbol: string }[] = [];
+    let ethWithdrawal: { amount: bigint } | null = null;
+
     for (const balance of balances) {
       // Skip if below threshold
       if (balance.valueUSD < this.config.withdrawalThresholdUSD) {
         continue;
       }
 
-      // Calculate amount to withdraw (keep reserve)
-      const reserveRatio = this.config.keepReserveUSD / balance.valueUSD;
-      const withdrawRatio = Math.max(0, 1 - reserveRatio);
-      const withdrawAmount = BigInt(Math.floor(Number(balance.balance) * withdrawRatio));
+      // Calculate amount to withdraw using BigInt-safe math
+      // reserveRatio = keepReserveUSD / valueUSD (as percentage in basis points)
+      const reserveRatioBps = balance.valueUSD > 0
+        ? BigInt(Math.floor((this.config.keepReserveUSD / balance.valueUSD) * 10000))
+        : 10000n;
+      
+      // Clamp reserve ratio to [0, 10000] bps
+      const clampedReserveBps = reserveRatioBps > 10000n ? 10000n : reserveRatioBps;
+      const withdrawBps = 10000n - clampedReserveBps;
+      
+      // BigInt-safe withdrawal calculation: amount * withdrawBps / 10000
+      const withdrawAmount = (balance.balance * withdrawBps) / 10000n;
 
       if (withdrawAmount <= 0n) continue;
 
-      const result = await this.withdrawToken(balance.token, withdrawAmount);
-      
+      if (balance.token === ethers.ZeroAddress) {
+        ethWithdrawal = { amount: withdrawAmount };
+      } else {
+        erc20Withdrawals.push({
+          token: balance.token,
+          amount: withdrawAmount,
+          symbol: balance.symbol,
+        });
+      }
+    }
+
+    // Try batch withdrawal for ERC20 tokens (gas-efficient)
+    if (erc20Withdrawals.length > 1 && this.contract) {
+      try {
+        const tokens = erc20Withdrawals.map(w => w.token);
+        const amounts = erc20Withdrawals.map(w => w.amount);
+        
+        const tx = await this.contract.batchWithdrawProfits(tokens, amounts);
+        const receipt = await tx.wait();
+        
+        if (receipt && receipt.status === 1) {
+          for (const w of erc20Withdrawals) {
+            const decimals = balances.find(b => b.token === w.token)?.decimals || 18;
+            const valueUSD = await priceOracle.toUSD(w.symbol, w.amount, decimals);
+            
+            const record: WithdrawalRecord = {
+              txHash: receipt.hash,
+              token: w.token,
+              amount: w.amount,
+              valueUSD,
+              timestamp: Date.now(),
+              toAddress: this.config.coldWalletAddress,
+            };
+            withdrawals.push(record);
+            this.withdrawalHistory.push(record);
+            totalUSD += valueUSD;
+            this.totalWithdrawnUSD += valueUSD;
+          }
+          console.log(`✅ Batch withdrew ${erc20Withdrawals.length} tokens ($${totalUSD.toFixed(2)} total)`);
+        }
+      } catch (batchError: any) {
+        // Fallback to individual withdrawals if batch fails
+        console.warn("⚠️ Batch withdrawal failed, falling back to individual:", batchError.message);
+        for (const w of erc20Withdrawals) {
+          const result = await this.withdrawToken(w.token, w.amount);
+          if (result.success && result.txHash) {
+            const record = this.withdrawalHistory[this.withdrawalHistory.length - 1];
+            withdrawals.push(record);
+            totalUSD += record.valueUSD;
+          } else {
+            errors.push(`${w.symbol}: ${result.error}`);
+          }
+        }
+      }
+    } else {
+      // Single token or no contract - withdraw individually
+      for (const w of erc20Withdrawals) {
+        const result = await this.withdrawToken(w.token, w.amount);
+        if (result.success && result.txHash) {
+          const record = this.withdrawalHistory[this.withdrawalHistory.length - 1];
+          withdrawals.push(record);
+          totalUSD += record.valueUSD;
+        } else {
+          errors.push(`${w.symbol}: ${result.error}`);
+        }
+      }
+    }
+
+    // Withdraw ETH separately
+    if (ethWithdrawal) {
+      const result = await this.withdrawToken(ethers.ZeroAddress, ethWithdrawal.amount);
       if (result.success && result.txHash) {
         const record = this.withdrawalHistory[this.withdrawalHistory.length - 1];
         withdrawals.push(record);
         totalUSD += record.valueUSD;
       } else {
-        errors.push(`${balance.symbol}: ${result.error}`);
+        errors.push(`ETH: ${result.error}`);
       }
     }
 
