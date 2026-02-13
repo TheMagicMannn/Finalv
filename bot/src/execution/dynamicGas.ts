@@ -266,77 +266,121 @@ export class DynamicGasManager {
   }
 
   /**
-   * Get optimal gas for arbitrage (balances cost vs speed)
+   * Get optimal gas for arbitrage with dynamic urgency selection
+   * Evaluates profit-to-gas ratio, gas trends, and competition to select urgency
    */
   async getArbitrageGas(
     expectedProfitWei: bigint,
     gasLimit: bigint
-  ): Promise<GasRecommendation & { worthExecuting: boolean }> {
-    // Start with MEDIUM urgency
-    let urgency = GasUrgency.MEDIUM;
+  ): Promise<GasRecommendation & { worthExecuting: boolean; urgencyUsed: GasUrgency }> {
+    // Detect gas spikes - pause execution during spikes unless very profitable
+    const isSpike = this.detectGasSpike();
     
-    // Get base recommendation
-    const recommendation = await this.getGasRecommendation(urgency);
+    // Calculate gas costs for each urgency level
+    const urgencyLevels = [GasUrgency.LOW, GasUrgency.MEDIUM, GasUrgency.HIGH, GasUrgency.URGENT];
+    const recommendations: Map<GasUrgency, GasRecommendation> = new Map();
     
-    // Calculate gas cost
-    const gasCost = recommendation.maxFeePerGas * gasLimit;
-    
-    // Calculate profit after gas
-    const netProfit = expectedProfitWei - gasCost;
-    
-    // Determine if worth executing
-    const worthExecuting = netProfit > 0n;
-    
-    // If marginal, try lower urgency
-    if (netProfit > 0n && netProfit < gasCost / 2n) {
-      urgency = GasUrgency.LOW;
-      const lowRec = await this.getGasRecommendation(urgency);
-      const lowGasCost = lowRec.maxFeePerGas * gasLimit;
-      
-      if (expectedProfitWei - lowGasCost > netProfit) {
-        return { ...lowRec, worthExecuting: true };
-      }
-    }
-    
-    // If very profitable, use high urgency to beat competition
-    if (netProfit > gasCost * 3n) {
-      urgency = GasUrgency.HIGH;
-      const highRec = await this.getGasRecommendation(urgency);
-      return { ...highRec, worthExecuting: true };
+    for (const urgency of urgencyLevels) {
+      recommendations.set(urgency, await this.getGasRecommendation(urgency));
     }
 
-    return { ...recommendation, worthExecuting };
+    // Find optimal urgency: maximize (netProfit) while meeting minimum profitability
+    let bestUrgency = GasUrgency.MEDIUM;
+    let bestNetProfit = -1n;
+
+    for (const [urgency, rec] of recommendations) {
+      const gasCost = rec.maxFeePerGas * gasLimit;
+      const netProfit = expectedProfitWei - gasCost;
+      
+      if (netProfit <= 0n) continue;
+      
+      // During gas spike, only execute with LOW urgency or very high profit
+      if (isSpike && urgency !== GasUrgency.LOW && netProfit < gasCost * 5n) {
+        continue;
+      }
+
+      // For URGENT: only use if profit justifies the premium (>5x gas cost)
+      if (urgency === GasUrgency.URGENT && netProfit < gasCost * 5n) continue;
+      
+      // For HIGH: use if profit is significant (>3x gas cost) to beat competition
+      if (urgency === GasUrgency.HIGH && netProfit < gasCost * 3n) continue;
+      
+      // For MEDIUM: use as default if profitable
+      // For LOW: use for marginal profits
+      
+      // Select urgency that maximizes net profit
+      // For equal profits, prefer higher urgency (faster inclusion = less competition risk)
+      if (netProfit > bestNetProfit || 
+          (netProfit === bestNetProfit && urgencyLevels.indexOf(urgency) > urgencyLevels.indexOf(bestUrgency))) {
+        bestNetProfit = netProfit;
+        bestUrgency = urgency;
+      }
+    }
+
+    const recommendation = recommendations.get(bestUrgency)!;
+    const gasCost = recommendation.maxFeePerGas * gasLimit;
+    const worthExecuting = expectedProfitWei > gasCost;
+
+    return {
+      ...recommendation,
+      worthExecuting,
+      urgencyUsed: bestUrgency,
+    };
   }
 
   /**
-   * Predict next base fee using EIP-1559 formula
+   * Predict next base fee using EWMA (Exponential Weighted Moving Average)
+   * More accurate than simple averaging - tracks trends with configurable smoothing
+   * Combined with EIP-1559 elasticity model for block-level prediction
    */
   private predictNextBaseFee(currentBaseFee: bigint): bigint {
     if (this.gasHistory.length < 2) {
+      this.ewmaBaseFee = currentBaseFee;
       return currentBaseFee;
     }
 
-    // Get recent trend
-    const recentFees = this.gasHistory.slice(-10);
-    const avgBaseFee = recentFees.reduce(
-      (sum, dp) => sum + dp.baseFee,
-      0n
-    ) / BigInt(recentFees.length);
-
-    // EIP-1559: base fee can change by up to 12.5% per block
-    const maxChange = currentBaseFee / 8n;
+    // Update EWMA: newEWMA = alpha * currentValue + (1 - alpha) * previousEWMA
+    // Using BigInt-safe math: multiply by 10000 for precision
+    const alphaBps = BigInt(Math.floor(this.ewmaAlpha * 10000));
+    const oneMinusAlphaBps = 10000n - alphaBps;
     
-    // If trending up, predict higher
-    if (avgBaseFee > currentBaseFee) {
-      return currentBaseFee + maxChange / 2n;
-    }
+    this.ewmaBaseFee = (currentBaseFee * alphaBps + this.ewmaBaseFee * oneMinusAlphaBps) / 10000n;
     
-    // If trending down, predict lower
-    if (avgBaseFee < currentBaseFee) {
-      return currentBaseFee - maxChange / 2n;
+    // EIP-1559 block-level prediction based on gas utilization
+    // Fetch the most recent gas used ratio to predict next block's base fee change
+    if (this.feeHistoryCache && this.feeHistoryCache.gasUsedRatio.length > 0) {
+      const lastGasRatio = this.feeHistoryCache.gasUsedRatio[this.feeHistoryCache.gasUsedRatio.length - 1];
+      
+      // EIP-1559 formula: base fee changes by up to 12.5% based on gas utilization
+      // If block is > 50% full, base fee increases; if < 50%, it decreases
+      const targetUtilization = 0.5;
+      const deviation = lastGasRatio - targetUtilization;
+      
+      // Max change: 12.5% (1/8) per block
+      const maxChangeBps = 1250n; // 12.5% in basis points
+      const changeBps = BigInt(Math.floor(deviation * 2 * Number(maxChangeBps)));
+      
+      // Apply EIP-1559 change to EWMA for prediction
+      const predicted = this.ewmaBaseFee + (this.ewmaBaseFee * changeBps) / 10000n;
+      
+      // Ensure non-negative
+      return predicted > 0n ? predicted : this.ewmaBaseFee;
     }
 
-    return currentBaseFee;
+    return this.ewmaBaseFee;
+  }
+
+  /**
+   * Detect gas price spikes using EWMA deviation
+   * Returns true if current gas is significantly above the trend
+   */
+  detectGasSpike(): boolean {
+    if (this.gasHistory.length < 10 || this.ewmaBaseFee === 0n) return false;
+    
+    const latestFee = this.gasHistory[this.gasHistory.length - 1].baseFee;
+    const ratio = Number(latestFee * 10000n / this.ewmaBaseFee) / 10000;
+    
+    return ratio > this.spikeThreshold;
   }
 
   /**
