@@ -21,6 +21,11 @@ export class NonceManager {
   private pendingTransactions: Map<number, PendingTransaction> = new Map();
   private confirmedNonces: Set<number> = new Set();
   private mutex: Promise<void> = Promise.resolve();
+  private monitorInterval: ReturnType<typeof setInterval> | null = null;
+  private isRunning = false;
+  private txTimeoutMs = 60_000; // 60 seconds before considering tx stuck
+  private autoSpeedUpEnabled = true;
+  private speedUpGasBumpPercent = 20; // 20% gas bump for speed-ups
   private static instance: NonceManager;
 
   private constructor() {
