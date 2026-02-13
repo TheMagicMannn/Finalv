@@ -322,6 +322,7 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
 
     /**
      * @notice Execute V3-style swap (Uniswap V3, SushiSwap V3, etc.)
+     * @dev Queries actual fee tier from pool contract instead of hardcoding
      */
     function _swapV3(
         SwapStep memory step,
@@ -330,17 +331,31 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         address router = _getRouterForDex(step.dexType);
         require(whitelistedRouters[router], "Router not whitelisted");
         
-        // V3 exactInputSingle params
+        // Query the actual fee tier from the V3 pool contract
+        // Each V3 pool is deployed with a specific fee tier (500, 3000, 10000, etc.)
+        uint24 fee;
+        try IUniswapV3Pool(step.pool).fee() returns (uint24 _fee) {
+            fee = _fee;
+        } catch {
+            // Fallback fee tiers by DEX type
+            if (step.dexType == DexType.AerodromeV3) {
+                fee = 100; // Aerodrome uses 1bp concentrated pools
+            } else {
+                fee = 3000; // Standard 0.3% for Uniswap/Sushi/PancakeSwap
+            }
+        }
+        
+        // V3 exactInputSingle params struct
         bytes memory data = abi.encodeWithSignature(
             "exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))",
             step.tokenIn,
             step.tokenOut,
-            3000, // Default fee tier
+            fee,
             address(this),
             block.timestamp + 300,
             amountIn,
             step.minAmountOut,
-            0 // sqrtPriceLimitX96
+            0 // sqrtPriceLimitX96 - 0 means no limit
         );
         
         (bool success, bytes memory result) = router.call(data);
