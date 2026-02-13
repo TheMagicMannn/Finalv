@@ -185,7 +185,8 @@ export class AutoExecutor {
   }
 
   /**
-   * Execute opportunity immediately
+   * Execute opportunity with full safety guards
+   * Includes: validation, simulation, gas optimization, event parsing, timeout, profit verification
    */
   async execute(
     opportunity: ArbitrageOpportunity,
@@ -199,22 +200,28 @@ export class AutoExecutor {
       return { success: false, error: "Not initialized" };
     }
 
+    // Per-opportunity lock - prevent double execution of same opportunity
+    if (executingOpportunities.has(opportunity.id)) {
+      return { success: false, error: "Already executing this opportunity" };
+    }
+
     // Check circuit breaker
     if (this.isCircuitBreakerActive()) {
       return { success: false, error: "Circuit breaker active" };
     }
 
+    executingOpportunities.add(opportunity.id);
     const startTime = Date.now();
     this.stats.totalAttempts++;
 
     try {
-      // Step 1: Validate opportunity
+      // Step 1: Validate opportunity (freshness, slippage, gas, profit)
       const validation = await this.validateOpportunity(opportunity);
       if (!validation.valid) {
         return { success: false, error: validation.reason };
       }
 
-      // Step 2: Simulate if enabled
+      // Step 2: Simulate execution via eth_call
       if (this.config.simulateBeforeExecute) {
         const simulation = await transactionSimulator.validateProfitability(
           opportunity,
@@ -226,7 +233,7 @@ export class AutoExecutor {
         }
       }
 
-      // Step 3: Get optimal gas settings
+      // Step 3: Get optimal gas using dynamic gas manager
       const gasRecommendation = await dynamicGasManager.getArbitrageGas(
         opportunity.expectedProfit,
         opportunity.gasEstimate
@@ -241,59 +248,180 @@ export class AutoExecutor {
         console.log(`🔍 [DRY RUN] Would execute: ${opportunity.id}`);
         console.log(`   Profit: $${opportunity.netProfitUSD.toFixed(2)}`);
         console.log(`   Gas: ${ethers.formatUnits(gasRecommendation.maxFeePerGas, "gwei")} gwei`);
+        console.log(`   Wait: ~${gasRecommendation.estimatedWaitSeconds}s`);
         return { success: true };
       }
 
-      // Step 5: Get nonce
+      // Step 5: Acquire nonce (thread-safe via mutex)
       const nonce = await nonceManager.getNextNonce();
 
-      // Step 6: Build transaction
+      // Step 6: Build and sign transaction
       const txData = await this.buildTransaction(opportunity, gasRecommendation, nonce);
-
-      // Step 7: Sign transaction
       const signedTx = await this.wallet.signTransaction(txData);
 
-      // Step 8: Submit transaction
+      // Step 7: Submit transaction (Flashbots Protect or direct)
       let txHash: string;
       
       if (this.config.useFlashbots && flashbotsSubmitter.isAvailable()) {
         const result = await flashbotsSubmitter.submitProtected(signedTx);
         if (!result.success) {
-          throw new Error(result.error || "Flashbots submission failed");
+          throw new Error(result.error || "MEV-protected submission failed");
         }
         txHash = result.txHash;
+        console.log(`📡 Submitted via ${result.submittedVia}: ${txHash}`);
       } else {
         const tx = await this.provider.broadcastTransaction(signedTx);
         txHash = tx.hash;
+        console.log(`📡 Submitted via public mempool: ${txHash}`);
       }
 
-      // Register pending transaction
+      // Register pending transaction for nonce tracking
       nonceManager.registerPending(nonce, txHash, gasRecommendation.maxFeePerGas);
 
-      // Step 9: Wait for confirmation
+      // Step 8: Wait for confirmation with timeout and stuck tx handling
       console.log(`⏳ Waiting for confirmation: ${txHash}`);
-      const receipt = await this.provider.waitForTransaction(txHash, 1, 60000);
+      const receipt = await this.waitForConfirmationWithTimeout(txHash, nonce, gasRecommendation);
 
       if (!receipt || receipt.status !== 1) {
-        throw new Error("Transaction failed");
+        nonceManager.markFailed(nonce);
+        throw new Error(receipt ? "Transaction reverted on-chain" : "Transaction not included (timeout)");
       }
 
-      // Step 10: Record success
+      // Mark nonce as confirmed
+      nonceManager.markConfirmed(nonce);
+
+      // Step 9: Parse execution events for actual profit
+      const executionEvents = this.parseExecutionEvents(receipt);
+      const actualProfitWei = executionEvents.profit;
+      const actualGasCostWei = receipt.gasUsed * (receipt.gasPrice || 0n);
+
+      // Step 10: Post-execution profit verification
+      const expectedProfitWei = opportunity.expectedProfit;
+      const profitDeviation = actualProfitWei > 0n 
+        ? Number((actualProfitWei - expectedProfitWei) * 10000n / expectedProfitWei) / 100
+        : -100;
+      
+      if (profitDeviation < -50) {
+        console.warn(`⚠️ Actual profit deviated ${profitDeviation.toFixed(1)}% from expected`);
+      }
+
+      // Step 11: Record success with actual profit data
       const executionTime = Date.now() - startTime;
-      this.recordSuccess(opportunity, receipt, executionTime);
+      const actualProfitUSD = actualProfitWei > 0n
+        ? await priceOracle.toUSD(
+            opportunity.inputToken.symbol,
+            actualProfitWei,
+            opportunity.inputToken.decimals
+          )
+        : opportunity.netProfitUSD; // Fallback if event parsing didn't yield profit
+
+      this.recordSuccess(opportunity, receipt, executionTime, actualProfitUSD);
 
       return {
         success: true,
         txHash,
-        actualProfit: opportunity.expectedProfit,
-        actualProfitUSD: opportunity.netProfitUSD,
+        actualProfit: actualProfitWei > 0n ? actualProfitWei : opportunity.expectedProfit,
+        actualProfitUSD,
         gasUsed: receipt.gasUsed,
         blockNumber: receipt.blockNumber,
       };
     } catch (error: any) {
       this.recordFailure(error.message);
       return { success: false, error: error.message };
+    } finally {
+      // Release per-opportunity lock
+      executingOpportunities.delete(opportunity.id);
     }
+  }
+
+  /**
+   * Wait for transaction confirmation with timeout and auto-speedup
+   * If transaction is stuck beyond timeout, attempts to speed it up
+   */
+  private async waitForConfirmationWithTimeout(
+    txHash: string,
+    nonce: number,
+    gasRecommendation: any
+  ): Promise<ethers.TransactionReceipt | null> {
+    const deadline = Date.now() + EXECUTION_TIMEOUT_MS;
+    const speedUpAttempted = false;
+
+    while (Date.now() < deadline) {
+      try {
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        if (receipt) return receipt;
+      } catch {
+        // Provider error, continue polling
+      }
+
+      // Check if we should speed up (at 70% of timeout)
+      const elapsed = Date.now() + EXECUTION_TIMEOUT_MS - deadline;
+      if (!speedUpAttempted && elapsed > EXECUTION_TIMEOUT_MS * 0.7) {
+        console.warn(`⚠️ Transaction ${txHash} may be stuck, attempting speed-up...`);
+        if (this.wallet) {
+          try {
+            const bumpedMaxFee = (gasRecommendation.maxFeePerGas * 130n) / 100n;
+            const bumpedPriorityFee = (gasRecommendation.maxPriorityFeePerGas * 130n) / 100n;
+            
+            const replacementTx = await this.wallet.sendTransaction({
+              to: this.wallet.address,
+              value: 0n,
+              nonce,
+              maxFeePerGas: bumpedMaxFee,
+              maxPriorityFeePerGas: bumpedPriorityFee,
+              gasLimit: 21000,
+              chainId: 8453,
+            });
+            console.log(`🔄 Speed-up replacement sent: ${replacementTx.hash}`);
+          } catch (e) {
+            // Speed-up may fail if original tx already included
+          }
+        }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+
+    return null; // Timeout
+  }
+
+  /**
+   * Parse ArbitrageExecuted event from transaction receipt
+   * Extracts actual profit from on-chain event logs
+   */
+  private parseExecutionEvents(receipt: ethers.TransactionReceipt): {
+    profit: bigint;
+    loanAmount: bigint;
+    gasCost: bigint;
+  } {
+    const defaultResult = { profit: 0n, loanAmount: 0n, gasCost: 0n };
+    
+    try {
+      const iface = new ethers.Interface(FLASH_LOAN_ABI);
+      
+      for (const log of receipt.logs) {
+        try {
+          const parsed = iface.parseLog({
+            topics: log.topics as string[],
+            data: log.data,
+          });
+          
+          if (parsed && parsed.name === "ArbitrageExecuted") {
+            return {
+              profit: parsed.args.profit || 0n,
+              loanAmount: parsed.args.loanAmount || 0n,
+              gasCost: parsed.args.gasCost || 0n,
+            };
+          }
+        } catch {
+          // Not our event, skip
+        }
+      }
+    } catch {
+      // Event parsing failed, return defaults
+    }
+
+    return defaultResult;
   }
 
   /**
