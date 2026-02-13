@@ -247,12 +247,81 @@ export class NonceManager {
   }
 
   /**
-   * Start monitoring pending transactions
+   * Start monitoring pending transactions with stored interval reference
    */
   private startPendingMonitor(): void {
-    setInterval(async () => {
+    if (this.monitorInterval) return; // Already running
+    
+    this.isRunning = true;
+    this.monitorInterval = setInterval(async () => {
+      if (!this.isRunning) return;
       await this.checkPendingTransactions();
+      await this.detectAndRecoverGaps();
     }, 5000); // Check every 5 seconds
+  }
+
+  /**
+   * Stop the nonce manager and clean up resources
+   */
+  stop(): void {
+    this.isRunning = false;
+    if (this.monitorInterval) {
+      clearInterval(this.monitorInterval);
+      this.monitorInterval = null;
+    }
+    console.log("🛑 Nonce manager stopped");
+  }
+
+  /**
+   * Detect nonce gaps (skipped nonces that block subsequent txs)
+   * Gaps occur when a tx is dropped but the nonce was already incremented
+   */
+  private async detectAndRecoverGaps(): Promise<void> {
+    if (!this.wallet) return;
+
+    try {
+      // Get the on-chain confirmed nonce
+      const confirmedNonce = await this.provider.getTransactionCount(
+        this.wallet.address,
+        "latest"  // "latest" = confirmed, not pending
+      );
+      const pendingNonce = await this.provider.getTransactionCount(
+        this.wallet.address,
+        "pending"
+      );
+
+      // Check for gaps between confirmed and pending nonce
+      for (let nonce = confirmedNonce; nonce < pendingNonce; nonce++) {
+        const pending = this.pendingTransactions.get(nonce);
+        
+        if (!pending) {
+          // Nonce is consumed on-chain but we don't have a record - possible gap
+          // This shouldn't happen in normal operation, but recover gracefully
+          console.warn(`⚠️ Nonce gap detected at ${nonce} - no pending record`);
+          continue;
+        }
+
+        // Check if a pending tx has been stuck too long
+        if (pending.status === "pending" && Date.now() - pending.timestamp > this.txTimeoutMs) {
+          console.warn(`⚠️ Stuck transaction at nonce ${nonce} (${Math.floor((Date.now() - pending.timestamp) / 1000)}s old)`);
+          
+          // Auto speed-up if enabled
+          if (this.autoSpeedUpEnabled) {
+            const bumpedGas = (pending.gasPrice * BigInt(100 + this.speedUpGasBumpPercent)) / 100n;
+            console.log(`🔄 Auto-speeding up nonce ${nonce} with ${this.speedUpGasBumpPercent}% gas bump`);
+            await this.replaceTransaction(nonce, bumpedGas);
+          }
+        }
+      }
+
+      // If our tracked nonce is behind on-chain, sync up
+      if (this.currentNonce < pendingNonce) {
+        console.log(`📐 Nonce sync: local=${this.currentNonce} -> on-chain=${pendingNonce}`);
+        this.currentNonce = pendingNonce;
+      }
+    } catch (error) {
+      // Gap detection is best-effort, don't block normal operation
+    }
   }
 
   /**
