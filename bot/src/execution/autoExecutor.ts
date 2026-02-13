@@ -49,10 +49,18 @@ interface QueuedExecution {
   retryCount: number;
 }
 
-// Flash loan contract ABI
+// Flash loan contract ABI - includes events for profit extraction
 const FLASH_LOAN_ABI = [
   "function executeArbitrage(address token, uint256 amount, bytes calldata params) external returns (uint256)",
+  "function simulateArbitrage(address token, uint256 amount, bytes calldata params) external view returns (uint256, uint256, uint256)",
+  "event ArbitrageExecuted(address indexed token, uint256 loanAmount, uint256 profit, uint256 gasCost)",
+  "event ProfitWithdrawn(address indexed token, uint256 amount)",
 ];
+
+// Per-opportunity execution lock to prevent double-execution
+const executingOpportunities: Set<string> = new Set();
+// Execution timeout (ms)
+const EXECUTION_TIMEOUT_MS = 45_000;
 
 export class AutoExecutor {
   private provider: ethers.JsonRpcProvider;
