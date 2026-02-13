@@ -1,6 +1,7 @@
 // ========================================
 // DYNAMIC GAS MANAGER - PHASE 4
-// EIP-1559 gas pricing with urgency levels
+// EIP-1559 gas pricing with eth_feeHistory,
+// EWMA prediction, and spike detection
 // ========================================
 
 import { ethers } from "ethers";
@@ -30,10 +31,24 @@ interface GasDataPoint {
   timestamp: number;
 }
 
+// Fee history data from eth_feeHistory
+interface FeeHistoryData {
+  baseFeePerGas: bigint[];
+  gasUsedRatio: number[];
+  reward: bigint[][]; // Priority fee percentiles
+  oldestBlock: number;
+}
+
 export class DynamicGasManager {
   private provider: ethers.JsonRpcProvider;
   private gasHistory: GasDataPoint[] = [];
-  private maxHistorySize = 100;
+  private maxHistorySize = 200;
+  private ewmaBaseFee: bigint = 0n;
+  private ewmaAlpha = 0.1; // EWMA smoothing factor (lower = smoother)
+  private feeHistoryCache: FeeHistoryData | null = null;
+  private feeHistoryCacheTime = 0;
+  private feeHistoryCacheTTL = 4000; // 4 seconds (2 Base blocks)
+  private spikeThreshold = 2.0; // 200% of EWMA = spike
   private static instance: DynamicGasManager;
 
   // Urgency multipliers for priority fee
@@ -64,12 +79,38 @@ export class DynamicGasManager {
   }
 
   /**
-   * Initialize and start tracking gas prices
+   * Initialize with eth_feeHistory for production-grade base fee and priority fee data
+   * Uses 20-block lookback with 25th, 50th, 75th percentile priority fees
    */
   async initialize(): Promise<void> {
-    // Fetch recent blocks to build history
+    try {
+      // Primary: Use eth_feeHistory for accurate data (block count, percentiles, newest block)
+      const feeHistory = await this.fetchFeeHistory(20, [25, 50, 75]);
+      
+      if (feeHistory && feeHistory.baseFeePerGas.length > 0) {
+        // Populate gas history from fee history data
+        const oldestBlock = feeHistory.oldestBlock;
+        for (let i = 0; i < feeHistory.baseFeePerGas.length; i++) {
+          this.gasHistory.push({
+            blockNumber: oldestBlock + i,
+            baseFee: feeHistory.baseFeePerGas[i],
+            timestamp: Math.floor(Date.now() / 1000) - (feeHistory.baseFeePerGas.length - i) * 2,
+          });
+        }
+
+        // Initialize EWMA with the average of historical base fees
+        this.ewmaBaseFee = this.gasHistory.reduce((sum, dp) => sum + dp.baseFee, 0n) 
+          / BigInt(this.gasHistory.length);
+        
+        console.log(`✅ Gas manager initialized via eth_feeHistory: ${this.gasHistory.length} blocks, EWMA: ${ethers.formatUnits(this.ewmaBaseFee, "gwei")} gwei`);
+        return;
+      }
+    } catch (e) {
+      console.warn("⚠️ eth_feeHistory unavailable, falling back to block scanning:", e);
+    }
+
+    // Fallback: Fetch individual blocks
     const currentBlock = await this.provider.getBlockNumber();
-    
     for (let i = Math.max(0, currentBlock - 20); i <= currentBlock; i++) {
       try {
         const block = await this.provider.getBlock(i);
@@ -85,47 +126,143 @@ export class DynamicGasManager {
       }
     }
 
-    console.log(`✓ Gas manager initialized with ${this.gasHistory.length} blocks of history`);
+    if (this.gasHistory.length > 0) {
+      this.ewmaBaseFee = this.gasHistory[this.gasHistory.length - 1].baseFee;
+    }
+    
+    console.log(`✅ Gas manager initialized with ${this.gasHistory.length} blocks of history`);
   }
 
   /**
-   * Get gas recommendation for given urgency
+   * Fetch fee history from RPC using eth_feeHistory
+   * Returns base fees and priority fee percentiles for recent blocks
+   */
+  private async fetchFeeHistory(
+    blockCount: number,
+    rewardPercentiles: number[]
+  ): Promise<FeeHistoryData | null> {
+    // Return cached data if fresh
+    if (this.feeHistoryCache && Date.now() - this.feeHistoryCacheTime < this.feeHistoryCacheTTL) {
+      return this.feeHistoryCache;
+    }
+
+    try {
+      const result = await this.provider.send("eth_feeHistory", [
+        `0x${blockCount.toString(16)}`,
+        "latest",
+        rewardPercentiles,
+      ]);
+
+      const feeHistory: FeeHistoryData = {
+        baseFeePerGas: result.baseFeePerGas.map((f: string) => BigInt(f)),
+        gasUsedRatio: result.gasUsedRatio.map((r: number | string) => Number(r)),
+        reward: (result.reward || []).map((block: string[]) => 
+          block.map((r: string) => BigInt(r))
+        ),
+        oldestBlock: Number(result.oldestBlock),
+      };
+
+      // Cache the result
+      this.feeHistoryCache = feeHistory;
+      this.feeHistoryCacheTime = Date.now();
+      return feeHistory;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  /**
+   * Get gas recommendation using eth_feeHistory percentile data
+   * Uses percentile-based priority fees instead of simple multipliers
    */
   async getGasRecommendation(urgency: GasUrgency): Promise<GasRecommendation> {
-    // Get current fee data
-    const feeData = await this.provider.getFeeData();
-    const currentBaseFee = feeData.maxFeePerGas || 0n;
+    // Get fresh fee history with percentile data
+    const feeHistory = await this.fetchFeeHistory(10, [10, 25, 50, 75, 90]);
     
-    // Predict next base fee
+    // Get current block's base fee
+    const latestBlock = await this.provider.getBlock("latest");
+    const currentBaseFee = latestBlock?.baseFeePerGas || 0n;
+    
+    // Predict next base fee using EWMA
     const predictedBaseFee = this.predictNextBaseFee(currentBaseFee);
     
-    // Calculate max fee based on urgency
-    const baseFeeMultiplier = this.baseFeeMultipliers[urgency];
-    const maxFeePerGas = BigInt(Math.floor(Number(predictedBaseFee) * baseFeeMultiplier));
+    // Calculate max fee: predicted base fee * urgency multiplier
+    // Use BigInt-safe multiplication (multiply by 100, then divide by 100)
+    const baseFeeMultiplierBps = BigInt(Math.floor(this.baseFeeMultipliers[urgency] * 10000));
+    const maxFeePerGas = (predictedBaseFee * baseFeeMultiplierBps) / 10000n;
     
-    // Calculate priority fee based on urgency and network congestion
-    const basePriorityFee = feeData.maxPriorityFeePerGas || ethers.parseUnits("1", "gwei");
-    const urgencyMultiplier = this.urgencyMultipliers[urgency];
-    const congestionMultiplier = this.getCongestionMultiplier();
+    // Calculate priority fee from percentile data (production-grade)
+    let maxPriorityFeePerGas: bigint;
     
-    const maxPriorityFeePerGas = BigInt(
-      Math.floor(Number(basePriorityFee) * urgencyMultiplier * congestionMultiplier)
-    );
+    if (feeHistory && feeHistory.reward.length > 0) {
+      // Use percentile-based priority fee from eth_feeHistory
+      // [10th, 25th, 50th, 75th, 90th] percentiles
+      maxPriorityFeePerGas = this.getPriorityFeeFromPercentile(feeHistory, urgency);
+    } else {
+      // Fallback: use provider's suggestion with urgency multiplier
+      const feeData = await this.provider.getFeeData();
+      const basePriorityFee = feeData.maxPriorityFeePerGas || ethers.parseUnits("0.001", "gwei");
+      const urgencyMultiplierBps = BigInt(Math.floor(this.urgencyMultipliers[urgency] * 10000));
+      const congestionBps = BigInt(Math.floor(this.getCongestionMultiplier() * 10000));
+      maxPriorityFeePerGas = (basePriorityFee * urgencyMultiplierBps * congestionBps) / (10000n * 10000n);
+    }
+
+    // Ensure maxFeePerGas covers baseFee + priorityFee
+    const adjustedMaxFee = maxFeePerGas > predictedBaseFee + maxPriorityFeePerGas
+      ? maxFeePerGas
+      : predictedBaseFee + maxPriorityFeePerGas;
 
     // Estimate wait time
     const { waitBlocks, waitSeconds, confidence } = this.estimateWaitTime(
-      maxFeePerGas,
+      adjustedMaxFee,
       maxPriorityFeePerGas,
       urgency
     );
 
     return {
-      maxFeePerGas,
+      maxFeePerGas: adjustedMaxFee,
       maxPriorityFeePerGas,
       estimatedWaitBlocks: waitBlocks,
       estimatedWaitSeconds: waitSeconds,
       confidence,
     };
+  }
+
+  /**
+   * Extract priority fee from eth_feeHistory percentile data
+   * Maps urgency to appropriate percentile tier
+   */
+  private getPriorityFeeFromPercentile(
+    feeHistory: FeeHistoryData,
+    urgency: GasUrgency
+  ): bigint {
+    // Percentile indices: [0]=10th, [1]=25th, [2]=50th, [3]=75th, [4]=90th
+    const percentileIndex: Record<GasUrgency, number> = {
+      [GasUrgency.LOW]: 0,      // 10th percentile
+      [GasUrgency.MEDIUM]: 2,   // 50th percentile (median)
+      [GasUrgency.HIGH]: 3,     // 75th percentile
+      [GasUrgency.URGENT]: 4,   // 90th percentile
+    };
+
+    const idx = percentileIndex[urgency];
+    
+    // Get priority fees for the selected percentile across recent blocks
+    const fees: bigint[] = [];
+    for (const blockReward of feeHistory.reward) {
+      if (blockReward[idx] !== undefined) {
+        fees.push(blockReward[idx]);
+      }
+    }
+
+    if (fees.length === 0) return ethers.parseUnits("0.001", "gwei");
+
+    // Use the median of recent percentile values for stability
+    fees.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const medianFee = fees[Math.floor(fees.length / 2)];
+
+    // Ensure minimum priority fee (Base chain has very low priority fees)
+    const minPriorityFee = ethers.parseUnits("0.001", "gwei");
+    return medianFee > minPriorityFee ? medianFee : minPriorityFee;
   }
 
   /**
