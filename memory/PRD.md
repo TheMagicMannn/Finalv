@@ -121,6 +121,7 @@ npm start              # Check status
 npm start -- --scan    # Scan for opportunities
 npm run start:production  # Run polling bot
 npm run start:v2       # Run WebSocket bot
+npm run start:v3       # Run full auto-execution bot (Phase 4)
 npm run deploy         # Deploy contract
 ```
 
@@ -130,4 +131,14 @@ npm run deploy         # Deploy contract
 - **Phase 1**: Bellman-Ford fix, Chainlink integration, credentials secured
 - **Phase 2**: Gas estimation, multi-hop, slippage, simulation
 - **Phase 3**: V4 math, Curve solver, WebSocket monitoring, liquidity filter
-- **Total**: 25 TypeScript files, ~7200 LOC production code
+
+### July 2025
+- **Phase 4**: Auto-execution, MEV protection, nonce management, dynamic gas, profit withdrawal
+  - Fixed Arbitrage.sol: V3 dynamic fee, V4 Universal Router swap, Curve dynamic indices, approval race fix, batch withdrawal
+  - Fixed flashbots.ts: Base chain MEV endpoints (replaced wrong Ethereum endpoints), retry logic, tx monitoring
+  - Enhanced dynamicGas.ts: eth_feeHistory percentile pricing, EWMA prediction, spike detection
+  - Enhanced nonceManager.ts: stop/cleanup, gap detection, auto-speedup
+  - Fixed profitManager.ts: BigInt-safe math, ETH withdrawal, batch withdrawal
+  - Enhanced autoExecutor.ts: event parsing, execution timeout, profit verification, per-opportunity lock
+  - Implemented quickScan in productionBotV3.ts
+- **Total**: 28+ TypeScript files, ~9500+ LOC production code
