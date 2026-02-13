@@ -8,6 +8,29 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
+// V3 Pool interface for querying fee tier
+interface IUniswapV3Pool {
+    function fee() external view returns (uint24);
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+}
+
+// Curve pool interface for dynamic coin indexing
+interface ICurvePool {
+    function coins(uint256 index) external view returns (address);
+    function exchange(int128 i, int128 j, uint256 dx, uint256 min_dy) external returns (uint256);
+}
+
+// V4 PoolManager key structures
+struct PoolKey {
+    address currency0;
+    address currency1;
+    uint24 fee;
+    int24 tickSpacing;
+    address hooks;
+}
+
+
 /**
  * @title FlashLoanArbitrage
  * @notice Execute arbitrage using Aave V3 flash loans across multiple DEXs
