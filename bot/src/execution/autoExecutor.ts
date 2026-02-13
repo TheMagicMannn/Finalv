@@ -544,33 +544,40 @@ export class AutoExecutor {
   }
 
   /**
-   * Record successful execution
+   * Record successful execution with actual profit from events
    */
   private recordSuccess(
     opportunity: ArbitrageOpportunity,
     receipt: ethers.TransactionReceipt,
-    executionTimeMs: number
+    executionTimeMs: number,
+    actualProfitUSD?: number
   ): void {
     this.stats.successCount++;
     this.stats.consecutiveFailures = 0;
-    this.stats.totalProfitUSD += opportunity.netProfitUSD;
+    
+    const profitUSD = actualProfitUSD ?? opportunity.netProfitUSD;
+    this.stats.totalProfitUSD += profitUSD;
     this.stats.lastExecutionTime = Date.now();
     
-    // Update average execution time
-    const totalExecutions = this.stats.successCount + this.stats.failureCount;
-    this.stats.avgExecutionTimeMs = 
-      (this.stats.avgExecutionTimeMs * (totalExecutions - 1) + executionTimeMs) / totalExecutions;
+    // Update average execution time (exponential moving average)
+    const totalExecutions = this.stats.successCount;
+    if (totalExecutions === 1) {
+      this.stats.avgExecutionTimeMs = executionTimeMs;
+    } else {
+      this.stats.avgExecutionTimeMs = this.stats.avgExecutionTimeMs * 0.9 + executionTimeMs * 0.1;
+    }
 
-    // Calculate gas cost
-    const gasCostWei = receipt.gasUsed * receipt.gasPrice;
-    priceOracle.getGasCostUSD(receipt.gasUsed, receipt.gasPrice).then(cost => {
+    // Calculate and record gas cost
+    const gasCostWei = receipt.gasUsed * (receipt.gasPrice || 0n);
+    priceOracle.getGasCostUSD(receipt.gasUsed, receipt.gasPrice || 0n).then(cost => {
       this.stats.totalGasSpentUSD += cost;
-    });
+    }).catch(() => {});
 
-    // Record profit
-    profitManager.recordProfit(opportunity.netProfitUSD);
+    // Record profit for withdrawal manager
+    profitManager.recordProfit(profitUSD);
 
-    console.log(`✅ Execution successful: +$${opportunity.netProfitUSD.toFixed(2)}`);
+    console.log(`✅ Execution successful: +$${profitUSD.toFixed(2)} (${executionTimeMs}ms)`);
+    console.log(`   Block: ${receipt.blockNumber} | Gas: ${receipt.gasUsed.toString()} | Hash: ${receipt.hash.slice(0, 18)}...`);
   }
 
   /**
