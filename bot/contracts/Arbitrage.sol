@@ -365,8 +365,9 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
     }
 
     /**
-     * @notice Execute V4-style swap (Uniswap V4 Universal Router)
-     * @dev Uses raw call with encoded swap data
+     * @notice Execute V4-style swap via Uniswap V4 Universal Router
+     * @dev Uses balance-diff verification for robust output detection
+     * @dev Encodes V4_SWAP command with SWAP_EXACT_IN_SINGLE + SETTLE + TAKE actions
      */
     function _swapV4(
         SwapStep memory step,
@@ -375,29 +376,76 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         address router = routers["uniswapV4"];
         require(whitelistedRouters[router], "Router not whitelisted");
         
-        // V4 requires Universal Router encoding
-        // This is a placeholder - proper implementation needs V4 SDK encoding
-        bytes memory commands = hex"00"; // SWAP command
+        // Record output token balance before swap for verification
+        uint256 balanceBefore = IERC20(step.tokenOut).balanceOf(address(this));
+        
+        // Determine swap direction: V4 requires sorted currency pairs (currency0 < currency1)
+        bool zeroForOne = uint160(step.tokenIn) < uint160(step.tokenOut);
+        address currency0 = zeroForOne ? step.tokenIn : step.tokenOut;
+        address currency1 = zeroForOne ? step.tokenOut : step.tokenIn;
+        
+        // Build V4 swap via Universal Router
+        // Command byte 0x10 = V4_SWAP
+        bytes memory commands = new bytes(1);
+        commands[0] = bytes1(0x10);
+        
+        // V4 action sequence: SWAP_EXACT_IN_SINGLE(0x06) + SETTLE_ALL(0x0c) + TAKE_ALL(0x09)
+        // This atomically: executes the swap, settles input tokens, takes output tokens
+        bytes memory actions = new bytes(3);
+        actions[0] = bytes1(0x06); // SWAP_EXACT_IN_SINGLE
+        actions[1] = bytes1(0x0c); // SETTLE_ALL
+        actions[2] = bytes1(0x09); // TAKE_ALL
+        
+        // Encode params for each action
+        bytes[] memory actionParams = new bytes[](3);
+        
+        // SWAP_EXACT_IN_SINGLE: PoolKey + swap parameters
+        // PoolKey(currency0, currency1, fee, tickSpacing, hooks)
+        actionParams[0] = abi.encode(
+            currency0,
+            currency1,
+            uint24(3000),       // Default fee tier for V4 pools
+            int24(60),          // Standard tick spacing for 30bps fee
+            address(0),         // No hooks
+            zeroForOne,
+            uint128(amountIn),
+            uint128(step.minAmountOut),
+            uint160(0),         // No sqrt price limit
+            bytes("")           // No hook data
+        );
+        
+        // SETTLE_ALL: settle the input currency
+        actionParams[1] = abi.encode(
+            zeroForOne ? currency0 : currency1,
+            uint256(amountIn)
+        );
+        
+        // TAKE_ALL: receive the output currency
+        actionParams[2] = abi.encode(
+            zeroForOne ? currency1 : currency0,
+            uint256(step.minAmountOut)
+        );
+        
+        // Encode V4_SWAP input: (actions, actionParams)
         bytes[] memory inputs = new bytes[](1);
-        inputs[0] = abi.encode(
-            step.tokenIn,
-            step.tokenOut,
-            amountIn,
-            step.minAmountOut
+        inputs[0] = abi.encode(actions, actionParams);
+        
+        // Execute via Universal Router
+        (bool success,) = router.call(
+            abi.encodeWithSignature(
+                "execute(bytes,bytes[],uint256)",
+                commands,
+                inputs,
+                block.timestamp + 300
+            )
         );
+        require(success, "V4 swap via Universal Router failed");
         
-        bytes memory data = abi.encodeWithSignature(
-            "execute(bytes,bytes[],uint256)",
-            commands,
-            inputs,
-            block.timestamp + 300
-        );
+        // Verify output via balance difference (robust against encoding variations)
+        uint256 balanceAfter = IERC20(step.tokenOut).balanceOf(address(this));
+        require(balanceAfter > balanceBefore, "V4 swap produced zero output");
         
-        (bool success, bytes memory result) = router.call(data);
-        require(success, "V4 swap failed");
-        
-        // Return token out balance change
-        return IERC20(step.tokenOut).balanceOf(address(this));
+        return balanceAfter - balanceBefore;
     }
 
     /**
