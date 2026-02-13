@@ -1,22 +1,37 @@
 // ========================================
-// FLASHBOTS BUNDLE SUBMITTER - PHASE 4
-// MEV Protection via private mempool submission
+// MEV PROTECTION SUBMITTER - PHASE 4
+// Base Chain Private Transaction Submission
+// Flashbots Protect + Direct Sequencer Fallback
 // ========================================
 
 import { ethers } from "ethers";
 import { RPC_URLS } from "../config/constants";
 
-// Flashbots Protect RPC endpoints
-const FLASHBOTS_RPC = {
-  base: "https://rpc.flashbots.net/fast", // Flashbots Protect for Base
-  baseBuilder: "https://relay.flashbots.net", // Direct builder submission
+// Base chain MEV protection endpoints
+// Base uses OP Stack with Coinbase as sole sequencer - no traditional Flashbots bundles
+// Flashbots Protect RPC provides private transaction submission to avoid mempool exposure
+const MEV_PROTECT_RPC = {
+  // Flashbots Protect endpoint - supports Base chain (chain ID 8453)
+  // Transactions go directly to the sequencer without touching the public mempool
+  protect: "https://rpc.flashbots.net",
+  // Base sequencer fallback - direct submission
+  baseFallback: process.env.BASE_RPC_URL || RPC_URLS.primary,
 };
 
-// Bundle submission response
-interface BundleResponse {
-  bundleHash: string;
+// Maximum retry attempts for protected submission
+const MAX_PROTECT_RETRIES = 3;
+// Timeout for waiting for tx inclusion (ms)
+const TX_INCLUSION_TIMEOUT = 30_000;
+// Polling interval for checking tx status (ms)
+const TX_POLL_INTERVAL = 1_000;
+
+// Bundle submission response (adapted for Base - no traditional bundles)
+interface SubmissionResponse {
+  txHash: string;
   success: boolean;
+  submittedVia: "protect" | "direct" | "fallback";
   error?: string;
+  latencyMs?: number;
 }
 
 // Simulation result
@@ -28,10 +43,31 @@ interface SimulationResult {
   logs?: string[];
 }
 
+// Transaction status tracking
+interface TxStatus {
+  hash: string;
+  submitted: number;
+  confirmed: boolean;
+  blockNumber?: number;
+  gasUsed?: bigint;
+  effectiveGasPrice?: bigint;
+  error?: string;
+}
+
 export class FlashbotsSubmitter {
   private provider: ethers.JsonRpcProvider;
-  private flashbotsProvider: ethers.JsonRpcProvider | null = null;
+  private protectProvider: ethers.JsonRpcProvider | null = null;
   private authSigner: ethers.Wallet | null = null;
+  private pendingTxs: Map<string, TxStatus> = new Map();
+  private submissionStats = {
+    totalSubmitted: 0,
+    protectSubmissions: 0,
+    directSubmissions: 0,
+    fallbackSubmissions: 0,
+    confirmations: 0,
+    failures: 0,
+    avgLatencyMs: 0,
+  };
   private static instance: FlashbotsSubmitter;
 
   private constructor() {
@@ -46,16 +82,24 @@ export class FlashbotsSubmitter {
   }
 
   /**
-   * Initialize Flashbots connection with auth signer
+   * Initialize MEV protection with auth signer
+   * On Base chain, auth signer is used for:
+   * - Flashbots Protect reputation tracking
+   * - Signing cancellation/replacement transactions
    */
   async initialize(privateKey: string): Promise<void> {
-    // Create auth signer for Flashbots reputation
-    this.authSigner = new ethers.Wallet(privateKey);
-    
-    // Connect to Flashbots Protect RPC
-    this.flashbotsProvider = new ethers.JsonRpcProvider(FLASHBOTS_RPC.base);
-    
-    console.log("✓ Flashbots initialized for MEV protection");
+    this.authSigner = new ethers.Wallet(privateKey, this.provider);
+
+    // Connect to Flashbots Protect RPC for Base
+    try {
+      this.protectProvider = new ethers.JsonRpcProvider(MEV_PROTECT_RPC.protect);
+      // Verify connection
+      await this.protectProvider.getNetwork();
+      console.log("✅ Flashbots Protect initialized for Base chain MEV protection");
+    } catch (error) {
+      console.warn("⚠️ Flashbots Protect unavailable, will use direct submission:", error);
+      this.protectProvider = null;
+    }
   }
 
   /**
