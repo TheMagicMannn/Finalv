@@ -418,13 +418,16 @@ export class NonceManager {
   }
 
   /**
-   * Reset nonce manager (use after blockchain reorg)
+   * Reset nonce manager (use after blockchain reorg or critical failure)
    */
   async reset(): Promise<void> {
+    this.stop(); // Stop monitor first
     this.pendingTransactions.clear();
     this.confirmedNonces.clear();
     this.currentNonce = -1;
     await this.syncNonce();
+    this.startPendingMonitor(); // Restart monitor
+    console.log(`🔄 Nonce manager reset (nonce: ${this.currentNonce})`);
   }
 
   /**
