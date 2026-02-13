@@ -410,14 +410,17 @@ Total Profit: $${profitStats.totalProfitUSD.toFixed(2)}
   }
 
   /**
-   * Stop the bot
+   * Stop the bot with full cleanup of all Phase 4 resources
    */
   async stop(): Promise<void> {
     console.log("\n🛑 Stopping bot...");
     this.isRunning = false;
     
-    await wsPoolMonitor.disconnect();
-    profitManager.stopAutoWithdraw();
+    // Stop all Phase 4 components cleanly
+    nonceManager.stop();              // Stop nonce monitoring
+    profitManager.stopAutoWithdraw(); // Stop auto-withdrawal
+    autoExecutor.clearQueue();        // Clear pending executions
+    await wsPoolMonitor.disconnect(); // Disconnect WebSocket
     
     this.printStats();
     
