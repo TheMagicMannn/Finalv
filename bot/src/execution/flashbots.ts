@@ -485,7 +485,15 @@ export class FlashbotsSubmitter {
     protectAvailable: boolean;
     rpcEndpoint: string;
     authAddress?: string;
-    stats: typeof this.submissionStats;
+    stats: {
+      totalSubmitted: number;
+      protectSubmissions: number;
+      directSubmissions: number;
+      fallbackSubmissions: number;
+      confirmations: number;
+      failures: number;
+      avgLatencyMs: number;
+    };
     pendingTxs: number;
   } {
     return {
