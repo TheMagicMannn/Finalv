@@ -373,22 +373,28 @@ export class NonceManager {
   }
 
   /**
-   * Get nonce statistics
+   * Get comprehensive nonce statistics
    */
   getStats(): {
     currentNonce: number;
     pendingCount: number;
     confirmedCount: number;
     failedCount: number;
+    isRunning: boolean;
+    autoSpeedUp: boolean;
+    oldestPendingAge: number;
   } {
     let pendingCount = 0;
     let confirmedCount = 0;
     let failedCount = 0;
+    let oldestPendingAge = 0;
 
     for (const pending of this.pendingTransactions.values()) {
       switch (pending.status) {
         case "pending":
           pendingCount++;
+          const age = Date.now() - pending.timestamp;
+          if (age > oldestPendingAge) oldestPendingAge = age;
           break;
         case "confirmed":
           confirmedCount++;
@@ -405,6 +411,9 @@ export class NonceManager {
       pendingCount,
       confirmedCount,
       failedCount,
+      isRunning: this.isRunning,
+      autoSpeedUp: this.autoSpeedUpEnabled,
+      oldestPendingAge: Math.floor(oldestPendingAge / 1000),
     };
   }
 
