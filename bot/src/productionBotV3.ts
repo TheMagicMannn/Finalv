@@ -211,11 +211,59 @@ class ProductionBotV3 {
   }
 
   /**
-   * Quick scan triggered by pool update
+   * Quick scan triggered by significant pool update
+   * Targeted path search for the updated pool to find immediate arbitrage
+   * More efficient than full scan - only checks paths involving the changed pool
    */
   private async quickScan(pool: any): Promise<void> {
-    // Quick path finding for updated pool
-    // This is called when significant price changes are detected
+    if (!pool || !pool.address) return;
+
+    try {
+      // Only proceed if gas is acceptable
+      const gasOk = await dynamicGasManager.isGasPriceAcceptable().catch(() => true);
+      if (!gasOk) return;
+
+      // Get all monitored pools for strategy context
+      const allPools = wsPoolMonitor.getMonitoredPools();
+      
+      // Filter to pools involving the same token pair as the updated pool
+      const relevantPools = allPools.filter(p => {
+        if (!p.token0 || !p.token1 || !pool.token0 || !pool.token1) return false;
+        const t0 = p.token0.address?.toLowerCase();
+        const t1 = p.token1.address?.toLowerCase();
+        const pt0 = pool.token0.address?.toLowerCase();
+        const pt1 = pool.token1.address?.toLowerCase();
+        return t0 === pt0 || t0 === pt1 || t1 === pt0 || t1 === pt1;
+      });
+
+      if (relevantPools.length < 2) return; // Need at least 2 pools for arb
+
+      // Quick strategy scan with relevant pools only
+      this.aaveStrategy.initialize(relevantPools);
+      const quickOpps = await this.aaveStrategy.findOpportunities().catch(() => []);
+
+      if (quickOpps.length > 0) {
+        const best = quickOpps.sort((a, b) => b.netProfitUSD - a.netProfitUSD)[0];
+        
+        if (best.netProfitUSD >= PROFIT_CONFIG.minProfitUSD) {
+          console.log(`\n⚡ Quick scan found opportunity: $${best.netProfitUSD.toFixed(2)} (${best.inputToken.symbol})`);
+          
+          // Execute immediately with HIGH urgency (time-sensitive after pool update)
+          if (autoExecutor.isEnabled() || BOT_CONFIG.dryRunMode) {
+            const result = await autoExecutor.execute(best, GasUrgency.HIGH);
+            if (result.success) {
+              this.stats.opportunitiesExecuted++;
+              console.log(`   ✅ Quick execution: ${result.txHash || "simulated"}`);
+            }
+          }
+        }
+      }
+      
+      // Restore full pool set for next regular scan
+      this.aaveStrategy.initialize(allPools);
+    } catch (error) {
+      // Quick scan is best-effort, don't interrupt main loop
+    }
   }
 
   /**
