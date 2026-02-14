@@ -107,7 +107,7 @@ class ProductionBotV3 {
       });
 
       console.log(`✓ Auto-execution: ${BOT_CONFIG.autoExecuteEnabled ? "ENABLED" : "DISABLED"}`);
-      console.log(`✓ Flashbots MEV protection: ${BOT_CONFIG.useFlashbots ? "ENABLED" : "DISABLED"}`);
+      console.log(`✓ MEV protection: Private RPC → Coinbase Sequencer`);
       console.log(`✓ Dry-run mode: ${BOT_CONFIG.dryRunMode ? "ENABLED" : "DISABLED"}`);
     }
 
