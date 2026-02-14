@@ -347,7 +347,7 @@ export class AutoExecutor {
     gasRecommendation: any
   ): Promise<ethers.TransactionReceipt | null> {
     const deadline = Date.now() + EXECUTION_TIMEOUT_MS;
-    const speedUpAttempted = false;
+    let speedUpAttempted = false;
 
     while (Date.now() < deadline) {
       try {
