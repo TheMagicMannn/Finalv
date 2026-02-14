@@ -49,11 +49,14 @@ interface QueuedExecution {
   retryCount: number;
 }
 
-// Flash loan contract ABI - includes events for profit extraction
+// Flash loan contract ABI - matches Arbitrage.sol exactly
 const FLASH_LOAN_ABI = [
-  "function executeArbitrage(address token, uint256 amount, bytes calldata params) external returns (uint256)",
-  "function simulateArbitrage(address token, uint256 amount, bytes calldata params) external view returns (uint256, uint256, uint256)",
-  "event ArbitrageExecuted(address indexed token, uint256 loanAmount, uint256 profit, uint256 gasCost)",
+  "function executeArbitrage(address asset, uint256 amount, bytes calldata params) external",
+  "function simulateArbitrage(address asset, uint256 amount, bytes calldata params) external view returns (bool success, uint256 profit, string memory reason)",
+  "function paused() external view returns (bool)",
+  "function owner() external view returns (address)",
+  "function setPaused(bool _paused) external",
+  "event ArbitrageExecuted(address indexed token, uint256 amountBorrowed, uint256 profit, uint256 gasUsed)",
   "event ProfitWithdrawn(address indexed token, uint256 amount)",
 ];
 
