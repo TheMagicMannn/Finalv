@@ -8,10 +8,10 @@ import { RPC_URLS, CONTRACT_ADDRESS } from "../config/constants";
 import { SwapStep, SimulationResult, ArbitrageOpportunity, DEXType } from "../types";
 import { priceOracle } from "./priceOracle";
 
-// Flash Loan Contract ABI (minimal for simulation)
+// Flash Loan Contract ABI (minimal for simulation) - matches Arbitrage.sol
 const FLASH_LOAN_ABI = [
-  "function executeArbitrage(address token, uint256 amount, bytes calldata params) external returns (uint256)",
-  "function simulateArbitrage(address token, uint256 amount, bytes calldata params) external view returns (bool success, uint256 profit, string memory reason)",
+  "function executeArbitrage(address asset, uint256 amount, bytes calldata params) external",
+  "function simulateArbitrage(address asset, uint256 amount, bytes calldata params) external view returns (bool success, uint256 profit, string memory reason)",
 ];
 
 export class TransactionSimulator {
