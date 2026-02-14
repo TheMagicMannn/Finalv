@@ -412,8 +412,8 @@ export class AutoExecutor {
           if (parsed && parsed.name === "ArbitrageExecuted") {
             return {
               profit: parsed.args.profit || 0n,
-              loanAmount: parsed.args.loanAmount || 0n,
-              gasCost: parsed.args.gasCost || 0n,
+              loanAmount: parsed.args.amountBorrowed || 0n,
+              gasCost: parsed.args.gasUsed || 0n,
             };
           }
         } catch {
