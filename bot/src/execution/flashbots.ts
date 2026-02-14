@@ -1,35 +1,53 @@
 // ========================================
 // MEV PROTECTION SUBMITTER - PHASE 4
 // Base Chain Private Transaction Submission
-// Flashbots Protect + Direct Sequencer Fallback
+// Direct Sequencer + Private RPC Strategy
+// ========================================
+//
+// BASE CHAIN MEV ARCHITECTURE:
+// Base uses OP Stack with Coinbase as the sole sequencer.
+// Unlike Ethereum, Base does NOT have a traditional public mempool.
+// Transactions sent to the RPC go directly to the sequencer.
+//
+// MEV Protection Strategy for Base:
+// 1. Primary: Submit via user's private RPC (QuickNode/Alchemy) → direct to sequencer
+// 2. Fallback: Submit via Base public RPC
+// 3. Transaction ordering: Sequencer uses priority-fee ordering (EIP-1559)
+// 4. Anti-frontrun: Private RPC means no mempool exposure to third-party bots
+//
+// NOTE: Flashbots Protect (rpc.flashbots.net) is Ethereum mainnet only.
+// Base's single-sequencer model inherently provides some MEV protection.
 // ========================================
 
 import { ethers } from "ethers";
 import { RPC_URLS } from "../config/constants";
 
 // Base chain MEV protection endpoints
-// Base uses OP Stack with Coinbase as sole sequencer - no traditional Flashbots bundles
-// Flashbots Protect RPC provides private transaction submission to avoid mempool exposure
+// Primary: User's private RPC (QuickNode) - transactions go directly to Coinbase sequencer
+// Fallback: Base public RPC
 const MEV_PROTECT_RPC = {
-  // Flashbots Protect endpoint - supports Base chain (chain ID 8453)
-  // Transactions go directly to the sequencer without touching the public mempool
-  protect: "https://rpc.flashbots.net",
-  // Base sequencer fallback - direct submission
-  baseFallback: process.env.BASE_RPC_URL || RPC_URLS.primary,
+  // Primary private RPC - direct sequencer access with no public mempool exposure
+  primary: process.env.BASE_RPC_URL || RPC_URLS.primary,
+  // Backup RPC for redundancy
+  backup: process.env.BACKUP_RPC_URL || "https://mainnet.base.org",
+  // Base public RPC as last resort
+  publicFallback: "https://mainnet.base.org",
 };
 
 // Maximum retry attempts for protected submission
-const MAX_PROTECT_RETRIES = 3;
+const MAX_SUBMIT_RETRIES = 3;
 // Timeout for waiting for tx inclusion (ms)
 const TX_INCLUSION_TIMEOUT = 30_000;
 // Polling interval for checking tx status (ms)
 const TX_POLL_INTERVAL = 1_000;
+// Maximum age for pending tx before considering it stuck (ms)
+const MAX_PENDING_AGE_MS = 300_000;
 
-// Bundle submission response (adapted for Base - no traditional bundles)
+// Submission response
 interface SubmissionResponse {
   txHash: string;
   success: boolean;
-  submittedVia: "protect" | "direct" | "fallback";
+  submittedVia: "private-rpc" | "backup-rpc" | "public-fallback";
   error?: string;
   latencyMs?: number;
 }
@@ -55,14 +73,15 @@ interface TxStatus {
 }
 
 export class FlashbotsSubmitter {
-  private provider: ethers.JsonRpcProvider;
-  private protectProvider: ethers.JsonRpcProvider | null = null;
+  private primaryProvider: ethers.JsonRpcProvider;
+  private backupProvider: ethers.JsonRpcProvider | null = null;
+  private fallbackProvider: ethers.JsonRpcProvider | null = null;
   private authSigner: ethers.Wallet | null = null;
   private pendingTxs: Map<string, TxStatus> = new Map();
   private submissionStats = {
     totalSubmitted: 0,
-    protectSubmissions: 0,
-    directSubmissions: 0,
+    privateRpcSubmissions: 0,
+    backupRpcSubmissions: 0,
     fallbackSubmissions: 0,
     confirmations: 0,
     failures: 0,
@@ -71,7 +90,7 @@ export class FlashbotsSubmitter {
   private static instance: FlashbotsSubmitter;
 
   private constructor() {
-    this.provider = new ethers.JsonRpcProvider(RPC_URLS.primary);
+    this.primaryProvider = new ethers.JsonRpcProvider(MEV_PROTECT_RPC.primary);
   }
 
   public static getInstance(): FlashbotsSubmitter {
@@ -83,29 +102,52 @@ export class FlashbotsSubmitter {
 
   /**
    * Initialize MEV protection with auth signer
-   * On Base chain, auth signer is used for:
-   * - Flashbots Protect reputation tracking
-   * - Signing cancellation/replacement transactions
+   * On Base chain, private RPC submission provides MEV protection
+   * by sending transactions directly to the Coinbase sequencer
+   * without exposing them to third-party mempool scanners.
    */
   async initialize(privateKey: string): Promise<void> {
-    this.authSigner = new ethers.Wallet(privateKey, this.provider);
+    this.authSigner = new ethers.Wallet(privateKey, this.primaryProvider);
 
-    // Connect to Flashbots Protect RPC for Base
+    // Verify primary RPC connection
     try {
-      this.protectProvider = new ethers.JsonRpcProvider(MEV_PROTECT_RPC.protect);
-      // Verify connection
-      await this.protectProvider.getNetwork();
-      console.log("✅ Flashbots Protect initialized for Base chain MEV protection");
+      const network = await this.primaryProvider.getNetwork();
+      if (network.chainId !== 8453n) {
+        console.warn(`⚠️ Primary RPC chain ID ${network.chainId} != 8453 (Base)`);
+      }
+      console.log(`✅ Primary private RPC connected (Chain ID: ${network.chainId})`);
     } catch (error) {
-      console.warn("⚠️ Flashbots Protect unavailable, will use direct submission:", error);
-      this.protectProvider = null;
+      console.warn("⚠️ Primary RPC connection check failed:", error);
     }
+
+    // Initialize backup provider
+    if (MEV_PROTECT_RPC.backup && MEV_PROTECT_RPC.backup !== MEV_PROTECT_RPC.primary) {
+      try {
+        this.backupProvider = new ethers.JsonRpcProvider(MEV_PROTECT_RPC.backup);
+        await this.backupProvider.getNetwork();
+        console.log("✅ Backup RPC initialized");
+      } catch {
+        console.warn("⚠️ Backup RPC unavailable");
+        this.backupProvider = null;
+      }
+    }
+
+    // Initialize public fallback
+    try {
+      this.fallbackProvider = new ethers.JsonRpcProvider(MEV_PROTECT_RPC.publicFallback);
+      console.log("✅ Public fallback RPC initialized");
+    } catch {
+      this.fallbackProvider = null;
+    }
+
+    console.log("✅ Base chain MEV protection initialized (private RPC → sequencer)");
   }
 
   /**
-   * Submit transaction via Flashbots Protect (private mempool)
-   * On Base chain, this prevents frontrunning by bypassing the public mempool
-   * Implements retry with fallback to direct sequencer submission
+   * Submit transaction via private RPC (direct to sequencer)
+   * On Base chain, private RPC submission bypasses any external mempool scanning.
+   * The Coinbase sequencer processes transactions in priority-fee order.
+   * Implements retry cascade: Private RPC → Backup RPC → Public Fallback
    */
   async submitProtected(
     signedTx: string,
@@ -114,50 +156,74 @@ export class FlashbotsSubmitter {
     const startTime = Date.now();
     this.submissionStats.totalSubmitted++;
 
-    // Strategy 1: Flashbots Protect RPC (private submission)
-    if (this.protectProvider) {
-      for (let attempt = 0; attempt < MAX_PROTECT_RETRIES; attempt++) {
-        try {
-          const txHash = await this.protectProvider.send("eth_sendRawTransaction", [signedTx]);
-          this.submissionStats.protectSubmissions++;
-          
-          const result: SubmissionResponse = {
-            txHash,
-            success: true,
-            submittedVia: "protect",
-            latencyMs: Date.now() - startTime,
-          };
+    // Strategy 1: Submit via primary private RPC (QuickNode → Coinbase sequencer)
+    for (let attempt = 0; attempt < MAX_SUBMIT_RETRIES; attempt++) {
+      try {
+        const txHash = await this.primaryProvider.send("eth_sendRawTransaction", [signedTx]);
+        this.submissionStats.privateRpcSubmissions++;
 
-          // Track pending transaction
-          this.pendingTxs.set(txHash, {
-            hash: txHash,
-            submitted: Date.now(),
-            confirmed: false,
-          });
+        const result: SubmissionResponse = {
+          txHash,
+          success: true,
+          submittedVia: "private-rpc",
+          latencyMs: Date.now() - startTime,
+        };
 
-          this.updateAvgLatency(result.latencyMs!);
-          return result;
-        } catch (error: any) {
-          const isLastAttempt = attempt === MAX_PROTECT_RETRIES - 1;
-          if (!isLastAttempt) {
-            // Exponential backoff between retries
-            await this.sleep(100 * Math.pow(2, attempt));
-            continue;
-          }
-          console.warn(`⚠️ Flashbots Protect failed after ${MAX_PROTECT_RETRIES} attempts:`, error.message);
+        // Track pending transaction
+        this.pendingTxs.set(txHash, {
+          hash: txHash,
+          submitted: Date.now(),
+          confirmed: false,
+        });
+
+        this.updateAvgLatency(result.latencyMs!);
+        return result;
+      } catch (error: any) {
+        const isLastAttempt = attempt === MAX_SUBMIT_RETRIES - 1;
+        if (!isLastAttempt) {
+          // Exponential backoff between retries
+          await this.sleep(100 * Math.pow(2, attempt));
+          continue;
         }
+        console.warn(`⚠️ Private RPC submission failed after ${MAX_SUBMIT_RETRIES} attempts:`, error.message);
       }
     }
 
-    // Strategy 2: Direct submission to Base sequencer
-    return this.submitDirect(signedTx, startTime);
+    // Strategy 2: Submit via backup RPC
+    if (this.backupProvider) {
+      try {
+        const txHash = await this.backupProvider.send("eth_sendRawTransaction", [signedTx]);
+        this.submissionStats.backupRpcSubmissions++;
+
+        const result: SubmissionResponse = {
+          txHash,
+          success: true,
+          submittedVia: "backup-rpc",
+          latencyMs: Date.now() - startTime,
+        };
+
+        this.pendingTxs.set(txHash, {
+          hash: txHash,
+          submitted: Date.now(),
+          confirmed: false,
+        });
+
+        this.updateAvgLatency(result.latencyMs!);
+        return result;
+      } catch (error: any) {
+        console.warn("⚠️ Backup RPC submission failed:", error.message);
+      }
+    }
+
+    // Strategy 3: Submit via public fallback (least MEV-protected)
+    return this.submitViaFallback(signedTx, startTime);
   }
 
   /**
-   * Submit multiple transactions atomically for Base chain
-   * Since Base doesn't support traditional Flashbots bundles (single sequencer model),
-   * we submit transactions sequentially with nonce ordering to ensure execution order
-   * This provides pseudo-atomic execution on Base
+   * Submit multiple transactions with sequential ordering for Base chain
+   * Since Base uses a single sequencer with priority-fee ordering,
+   * we submit transactions sequentially with ascending nonces.
+   * Using private RPC ensures no external observer can front-run between our txs.
    */
   async submitBundle(
     signedTransactions: string[],
@@ -175,29 +241,27 @@ export class FlashbotsSubmitter {
     }
 
     const txHashes: string[] = [];
-    const startTime = Date.now();
 
     try {
-      // On Base, submit each transaction in order
+      // On Base, submit each transaction in order via private RPC
       // The sequencer processes transactions FIFO with priority fee ordering
-      // By submitting via Protect RPC, we avoid frontrunning between our own txs
-      for (const signedTx of signedTransactions) {
-        const result = await this.submitProtected(signedTx);
-        
+      // Private RPC ensures no third-party can front-run between our submissions
+      for (let i = 0; i < signedTransactions.length; i++) {
+        const result = await this.submitProtected(signedTransactions[i]);
+
         if (!result.success) {
-          // If any tx fails, attempt to cancel remaining by bumping nonces
           return {
             txHashes,
             success: false,
-            submittedVia: "protect",
-            error: `Transaction ${txHashes.length + 1}/${signedTransactions.length} failed: ${result.error}`,
+            submittedVia: "private-rpc-sequential",
+            error: `Transaction ${i + 1}/${signedTransactions.length} failed: ${result.error}`,
           };
         }
 
         txHashes.push(result.txHash);
-        
-        // Small delay between sequential submissions to ensure ordering
-        if (signedTransactions.indexOf(signedTx) < signedTransactions.length - 1) {
+
+        // Small delay between sequential submissions to preserve ordering at sequencer
+        if (i < signedTransactions.length - 1) {
           await this.sleep(50);
         }
       }
@@ -205,13 +269,13 @@ export class FlashbotsSubmitter {
       return {
         txHashes,
         success: true,
-        submittedVia: "protect-sequential",
+        submittedVia: "private-rpc-sequential",
       };
     } catch (error: any) {
       return {
         txHashes,
         success: false,
-        submittedVia: "protect-sequential",
+        submittedVia: "private-rpc-sequential",
         error: error.message,
       };
     }
@@ -219,8 +283,8 @@ export class FlashbotsSubmitter {
 
   /**
    * Simulate transaction before submission using eth_call
-   * On Base chain, we use eth_call against the current state to verify profitability
-   * This replaces the Ethereum-specific eth_callBundle
+   * Uses eth_call against the current state to verify profitability
+   * and detect reverts before spending gas.
    */
   async simulateTransaction(
     to: string,
@@ -229,23 +293,22 @@ export class FlashbotsSubmitter {
     from?: string
   ): Promise<SimulationResult> {
     try {
-      const callData: any = {
+      const callData: ethers.TransactionRequest = {
         to,
         data,
-        value: `0x${value.toString(16)}`,
+        value,
       };
       if (from) callData.from = from;
 
-      // Use eth_call to simulate
-      const result = await this.provider.send("eth_call", [callData, "latest"]);
-      
+      // Use eth_call to simulate against current state
+      const result = await this.primaryProvider.call(callData);
+
       // Estimate gas for the transaction
       let gasUsed = 0n;
       try {
-        const gasEstimate = await this.provider.send("eth_estimateGas", [callData]);
-        gasUsed = BigInt(gasEstimate);
+        gasUsed = await this.primaryProvider.estimateGas(callData);
       } catch {
-        // Gas estimation may fail if simulation fails
+        // Gas estimation may fail for complex interactions
       }
 
       return {
@@ -294,14 +357,14 @@ export class FlashbotsSubmitter {
 
     while (Date.now() < deadline) {
       try {
-        const receipt = await this.provider.getTransactionReceipt(txHash);
-        
+        const receipt = await this.primaryProvider.getTransactionReceipt(txHash);
+
         if (receipt) {
           status.confirmed = receipt.status === 1;
           status.blockNumber = receipt.blockNumber;
           status.gasUsed = receipt.gasUsed;
           status.effectiveGasPrice = receipt.gasPrice;
-          
+
           if (!status.confirmed) {
             status.error = "Transaction reverted on-chain";
           }
@@ -309,7 +372,7 @@ export class FlashbotsSubmitter {
           // Update tracking
           this.pendingTxs.set(txHash, status);
           this.submissionStats.confirmations++;
-          
+
           return status;
         }
       } catch {
@@ -328,7 +391,8 @@ export class FlashbotsSubmitter {
 
   /**
    * Cancel a pending transaction by submitting a replacement with same nonce
-   * On Base chain, this is the only way to "cancel" - no bundle cancellation
+   * On Base chain, this is the standard cancellation pattern:
+   * send a 0-value self-transfer with the same nonce and higher gas
    */
   async cancelTransaction(
     nonce: number,
@@ -340,17 +404,19 @@ export class FlashbotsSubmitter {
 
     try {
       // Get current gas price and multiply for replacement
-      const feeData = await this.provider.getFeeData();
+      const feeData = await this.primaryProvider.getFeeData();
       const maxFeePerGas = feeData.maxFeePerGas || 0n;
       const maxPriorityFeePerGas = feeData.maxPriorityFeePerGas || 0n;
-      
+
+      const bumpMultiplier = BigInt(Math.floor(gasPriceMultiplier * 100));
+
       // Build replacement transaction (self-transfer with higher gas)
       const replacementTx = {
         to: this.authSigner.address,
         value: 0n,
         nonce,
-        maxFeePerGas: (maxFeePerGas * BigInt(Math.floor(gasPriceMultiplier * 100))) / 100n,
-        maxPriorityFeePerGas: (maxPriorityFeePerGas * BigInt(Math.floor(gasPriceMultiplier * 100))) / 100n,
+        maxFeePerGas: (maxFeePerGas * bumpMultiplier) / 100n,
+        maxPriorityFeePerGas: (maxPriorityFeePerGas * bumpMultiplier) / 100n,
         gasLimit: 21000n,
         chainId: 8453n, // Base chain ID
         type: 2, // EIP-1559
@@ -371,47 +437,52 @@ export class FlashbotsSubmitter {
 
   /**
    * Speed up a pending transaction by resubmitting with higher gas
+   * Uses EIP-1559 fee bumping rules (min 10% increase per EIP-1559 spec)
    */
   async speedUpTransaction(
     originalTx: ethers.TransactionLike,
     gasBumpPercent: number = 20
   ): Promise<SubmissionResponse> {
     if (!this.authSigner) {
-      return { txHash: "", success: false, submittedVia: "direct", error: "Auth signer not initialized" };
+      return { txHash: "", success: false, submittedVia: "private-rpc", error: "Auth signer not initialized" };
     }
 
     try {
       const bumpMultiplier = BigInt(100 + gasBumpPercent);
-      
-      // Bump gas prices by specified percentage
+
+      // Bump gas prices by specified percentage (min 10% per EIP-1559 replacement rules)
+      const effectiveBump = gasBumpPercent < 10 ? 110n : bumpMultiplier;
+
       const bumpedTx = {
         ...originalTx,
-        maxFeePerGas: ((originalTx.maxFeePerGas || 0n) as bigint * bumpMultiplier) / 100n,
-        maxPriorityFeePerGas: ((originalTx.maxPriorityFeePerGas || 0n) as bigint * bumpMultiplier) / 100n,
+        maxFeePerGas: ((originalTx.maxFeePerGas || 0n) as bigint * effectiveBump) / 100n,
+        maxPriorityFeePerGas: ((originalTx.maxPriorityFeePerGas || 0n) as bigint * effectiveBump) / 100n,
       };
 
       const signedTx = await this.authSigner.signTransaction(bumpedTx);
       return this.submitProtected(signedTx);
     } catch (error: any) {
-      return { txHash: "", success: false, submittedVia: "direct", error: error.message };
+      return { txHash: "", success: false, submittedVia: "private-rpc", error: error.message };
     }
   }
 
   /**
-   * Direct submission to Base sequencer (fallback)
+   * Submit via public fallback (last resort, least MEV-protected)
    */
-  private async submitDirect(
+  private async submitViaFallback(
     signedTx: string,
     startTime: number
   ): Promise<SubmissionResponse> {
+    const provider = this.fallbackProvider || this.primaryProvider;
+
     try {
-      const txHash = await this.provider.send("eth_sendRawTransaction", [signedTx]);
-      this.submissionStats.directSubmissions++;
-      
+      const txHash = await provider.send("eth_sendRawTransaction", [signedTx]);
+      this.submissionStats.fallbackSubmissions++;
+
       const result: SubmissionResponse = {
         txHash,
         success: true,
-        submittedVia: "direct",
+        submittedVia: "public-fallback",
         latencyMs: Date.now() - startTime,
       };
 
@@ -428,7 +499,7 @@ export class FlashbotsSubmitter {
       return {
         txHash: "",
         success: false,
-        submittedVia: "fallback",
+        submittedVia: "public-fallback",
         error: error.message,
         latencyMs: Date.now() - startTime,
       };
@@ -436,12 +507,11 @@ export class FlashbotsSubmitter {
   }
 
   /**
-   * Update rolling average latency
+   * Update rolling average latency (exponential moving average)
    */
   private updateAvgLatency(latencyMs: number): void {
     const total = this.submissionStats.totalSubmitted;
     const prevAvg = this.submissionStats.avgLatencyMs;
-    // Exponential moving average
     this.submissionStats.avgLatencyMs = total === 1
       ? latencyMs
       : prevAvg * 0.9 + latencyMs * 0.1;
@@ -452,7 +522,7 @@ export class FlashbotsSubmitter {
   }
 
   /**
-   * Check if MEV protection is available
+   * Check if MEV protection is available (auth signer initialized)
    */
   isAvailable(): boolean {
     return this.authSigner !== null;
@@ -468,7 +538,7 @@ export class FlashbotsSubmitter {
   /**
    * Clean up confirmed/expired transactions from tracking
    */
-  cleanupPending(maxAgeMs: number = 300_000): void {
+  cleanupPending(maxAgeMs: number = MAX_PENDING_AGE_MS): void {
     const now = Date.now();
     for (const [hash, status] of this.pendingTxs) {
       if (status.confirmed || now - status.submitted > maxAgeMs) {
@@ -482,13 +552,14 @@ export class FlashbotsSubmitter {
    */
   getStatus(): {
     initialized: boolean;
-    protectAvailable: boolean;
-    rpcEndpoint: string;
+    protectionStrategy: string;
+    primaryRpc: string;
+    backupAvailable: boolean;
     authAddress?: string;
     stats: {
       totalSubmitted: number;
-      protectSubmissions: number;
-      directSubmissions: number;
+      privateRpcSubmissions: number;
+      backupRpcSubmissions: number;
       fallbackSubmissions: number;
       confirmations: number;
       failures: number;
@@ -498,8 +569,9 @@ export class FlashbotsSubmitter {
   } {
     return {
       initialized: this.isAvailable(),
-      protectAvailable: this.protectProvider !== null,
-      rpcEndpoint: MEV_PROTECT_RPC.protect,
+      protectionStrategy: "Base Private RPC → Coinbase Sequencer (no public mempool)",
+      primaryRpc: MEV_PROTECT_RPC.primary ? `${MEV_PROTECT_RPC.primary.slice(0, 40)}...` : "not set",
+      backupAvailable: this.backupProvider !== null,
       authAddress: this.authSigner?.address,
       stats: { ...this.submissionStats },
       pendingTxs: this.getPendingCount(),
