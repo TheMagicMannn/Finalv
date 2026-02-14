@@ -268,7 +268,7 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         require(amountOut >= step.minAmountOut, "Slippage exceeded");
         
         // Reset approval after swap for safety
-        IERC20(step.tokenIn).safeApprove(approvalTarget, 0);
+        IERC20(step.tokenIn).forceApprove(approvalTarget, 0);
         
         return amountOut;
     }
