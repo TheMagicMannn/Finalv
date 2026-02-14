@@ -243,10 +243,9 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         // Determine approval target: routers for V2/V3, Universal Router for V4, pool for Curve
         address approvalTarget = _getApprovalTarget(step.dexType, step.pool);
         
-        // Safe approve pattern: reset to 0 first to prevent ERC20 approve race condition
-        // Some tokens (USDT) require approval to be 0 before setting a new value
-        IERC20(step.tokenIn).safeApprove(approvalTarget, 0);
-        IERC20(step.tokenIn).safeApprove(approvalTarget, amountIn);
+        // forceApprove handles reset-to-zero atomically (OpenZeppelin 5.x)
+        // Safe against ERC20 approve race condition
+        IERC20(step.tokenIn).forceApprove(approvalTarget, amountIn);
         
         if (step.dexType == DexType.UniswapV2 || 
             step.dexType == DexType.AerodromeV2 ||
