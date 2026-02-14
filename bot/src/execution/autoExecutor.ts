@@ -360,6 +360,7 @@ export class AutoExecutor {
       // Check if we should speed up (at 70% of timeout)
       const elapsed = Date.now() + EXECUTION_TIMEOUT_MS - deadline;
       if (!speedUpAttempted && elapsed > EXECUTION_TIMEOUT_MS * 0.7) {
+        speedUpAttempted = true;
         console.warn(`⚠️ Transaction ${txHash} may be stuck, attempting speed-up...`);
         if (this.wallet) {
           try {
