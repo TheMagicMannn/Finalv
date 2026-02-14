@@ -369,7 +369,7 @@ Total Profit: $${profitStats.totalProfitUSD.toFixed(2)}
     console.log(`Min Profit:       $${PROFIT_CONFIG.minProfitUSD}`);
     console.log(`Min Liquidity:    $${BOT_CONFIG.minLiquidityUSD / 1000}k`);
     console.log(`Auto-Execute:     ${BOT_CONFIG.autoExecuteEnabled ? "⚡ ENABLED" : "❌ DISABLED"}`);
-    console.log(`Flashbots MEV:    ${BOT_CONFIG.useFlashbots ? "✓ Protected" : "❌ Public mempool"}`);
+    console.log(`MEV Protection:   ${BOT_CONFIG.useFlashbots ? "✓ Private RPC (sequencer-direct)" : "❌ Public mempool"}`);
     console.log(`Dry-Run Mode:     ${BOT_CONFIG.dryRunMode ? "✓ Enabled (no real txs)" : "❌ Disabled (LIVE)"}`);
     console.log(`Gas Level:        ${gasStats.congestionLevel}`);
     console.log(`Current Nonce:    ${nonceStats.currentNonce}`);
