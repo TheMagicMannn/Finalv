@@ -170,7 +170,8 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         uint256 minProfit = (amount * minProfitBps) / 10000;
         require(profit >= minProfit, "Profit below minimum threshold");
         
-        // Approve repayment
+        // Approve repayment - reset to 0 first (SafeERC20 pattern)
+        IERC20(asset).safeApprove(address(POOL), 0);
         IERC20(asset).safeApprove(address(POOL), totalDebt);
         
         uint256 gasUsed = gasStart - gasleft();
