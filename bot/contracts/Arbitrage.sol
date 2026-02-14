@@ -92,8 +92,8 @@ contract FlashLoanArbitrage is FlashLoanSimpleReceiverBase, Ownable, ReentrancyG
         // Initialize default routers for Base mainnet
         routers["uniswapV2"] = 0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24;
         routers["uniswapV3"] = 0x2626664c2603336E57B271c5C0b26F421741e481;
-        routers["uniswapV4"] = 0x6ff5693b99212da76ad316178a184ab56d299b43;
-        routers["sushiSwapV3"] = 0xFB7eF66a7e61fF5e5D2e19e2e5cC7B16B0C1B96e;
+        routers["uniswapV4"] = 0x6fF5693b99212Da76ad316178A184AB56D299b43;
+        routers["sushiSwapV3"] = 0xFb7eF66a7e61Ff5E5D2E19E2e5CC7B16B0c1B96E;
         routers["pancakeSwapV3"] = 0x1b81D678ffb9C0263b24A97847620C99d213eB14;
         routers["aerodromeV2"] = 0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43;
         routers["aerodromeV3"] = 0xBE6D8f0d05cC4be24d5167a3eF062215bE6D18a5;
