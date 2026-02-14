@@ -59,8 +59,8 @@ export class ProfitManager {
   private constructor() {
     this.provider = new ethers.JsonRpcProvider(RPC_URLS.primary);
     this.config = {
-      withdrawalThresholdUSD: 100,   // Withdraw when profit > $100
-      coldWalletAddress: "",          // Set during initialization
+      withdrawalThresholdUSD: parseFloat(process.env.PROFIT_WITHDRAWAL_THRESHOLD_ETH || "100"),
+      coldWalletAddress: process.env.PROFIT_WITHDRAWAL_ADDRESS || "",
       keepReserveUSD: 50,             // Keep $50 for gas
       autoWithdrawEnabled: false,
       checkIntervalMs: 60000,         // Check every minute
